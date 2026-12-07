@@ -1,0 +1,1882 @@
+// A code-native, rain-soaked interpretation of Bree's old inn. Architecture is
+// analytically intersected geometry; only the original sign artwork is a mask.
+struct PPIntersection {
+    float distance;
+    float3 point;
+    float3 normal;
+    uint material;
+};
+
+static float ppSignAngle(float t) {
+    return 0.095 * sin(t * 1.13) + 0.036 * sin(t * 0.47 + 0.8)
+         + 0.018 * sin(t * 2.17 + 1.7);
+}
+
+static float ppSegment(float2 p, float2 a, float2 b) {
+    float2 v = b - a;
+    return length(p - a - v * clamp(dot(p - a, v) / dot(v, v), 0.0, 1.0));
+}
+
+static void ppBox(float3 ro, float3 rd, float3 low, float3 high,
+                  uint material, thread PPIntersection &hit) {
+    float3 inv = 1.0 / (rd + select(float3(-0.0000001), float3(0.0000001), rd >= 0.0));
+    float3 a = (low - ro) * inv, b = (high - ro) * inv;
+    float3 near = min(a, b), far = max(a, b);
+    float entry = max(near.x, max(near.y, near.z));
+    float exit = min(far.x, min(far.y, far.z));
+    if (entry <= 0.001 || entry >= hit.distance || exit < entry) return;
+    float3 n = float3(0.0);
+    if (near.x >= near.y && near.x >= near.z) n.x = -sign(rd.x);
+    else if (near.y >= near.z) n.y = -sign(rd.y);
+    else n.z = -sign(rd.z);
+    hit = {entry, ro + rd * entry, n, material};
+}
+
+static void ppTriangle(float3 ro, float3 rd, float3 a, float3 b, float3 c,
+                       uint material, thread PPIntersection &hit) {
+    float3 e = b - a, f = c - a, q = cross(rd, f);
+    float det = dot(e, q);
+    if (abs(det) < 0.00001) return;
+    float inv = 1.0 / det;
+    float3 s = ro - a;
+    float u = dot(s, q) * inv;
+    float3 r = cross(s, e);
+    float v = dot(rd, r) * inv;
+    float d = dot(f, r) * inv;
+    if (u < 0.0 || v < 0.0 || u + v > 1.0 || d < 0.001 || d >= hit.distance) return;
+    float3 n = normalize(cross(e, f));
+    if (dot(n, rd) > 0.0) n = -n;
+    hit = {d, ro + rd * d, n, material};
+}
+
+static void ppQuad(float3 ro, float3 rd, float3 a, float3 b, float3 c,
+                   float3 d, uint material, thread PPIntersection &hit) {
+    ppTriangle(ro, rd, a, b, c, material, hit);
+    ppTriangle(ro, rd, a, c, d, material, hit);
+}
+
+static bool ppBounds(float3 ro, float3 rd, float3 lo, float3 hi,float limit=1000.0) {
+    float3 inv = 1.0 / (rd + select(float3(-.0000001),float3(.0000001),rd>=0.));
+    float3 a = (lo - ro) * inv, b = (hi - ro) * inv;
+    float3 n = min(a,b), f = max(a,b);
+    float entry=max(n.x,max(n.y,n.z)),exit=min(f.x,min(f.y,f.z));
+    return exit>max(entry,.001)&&entry<limit;
+}
+
+static void ppGable(float3 ro, float3 rd, float x, float width, float eave,
+                    float ridge, float front, float back, thread PPIntersection &h) {
+    if(!ppBounds(ro,rd,float3(x-width-.20,eave-.15,front-.20),float3(x+width+.20,ridge+.15,back+.02),h.distance))return;
+    for (int side = 0; side < 2; ++side) {
+        float direction = side == 0 ? -1.0 : 1.0;
+        for (int segment = 0; segment < 3; ++segment) {
+            float u0 = float(segment) / 3.0, u1 = float(segment + 1) / 3.0;
+            float x0 = x + direction * width * u0, x1 = x + direction * width * u1;
+            float y0 = mix(ridge, eave, pow(u0,0.72));
+            float y1 = mix(ridge, eave, pow(u1,0.72));
+            ppTriangle(ro,rd,float3(x,eave,front),float3(x0,y0,front),float3(x1,y1,front),1,h);
+            ppQuad(ro,rd,float3(x0,y0+.065,front-.16),float3(x1,y1+.065,front-.16),
+                   float3(x1,y1+.055,back),float3(x0,y0+.055,back),2,h);
+            ppQuad(ro,rd,float3(x0,y0+.065,front-.172),float3(x1,y1+.065,front-.172),
+                   float3(x1,y1-.065,front-.172),float3(x0,y0-.065,front-.172),6,h);
+        }
+    }
+}
+
+static void ppWindowGeometry(float3 ro,float3 rd,float2 center,float2 size,float z,
+                             thread PPIntersection &h,uint glassMaterial=9) {
+    float2 lo=center-size*.5,hi=center+size*.5;
+    if(!ppBounds(ro,rd,float3(lo-.15,z-.24),float3(hi+.15,z+.10),h.distance)) return;
+    ppBox(ro,rd,float3(lo,z-.025),float3(hi,z+.025),glassMaterial,h);
+    float border=.055;
+    ppBox(ro,rd,float3(lo-float2(border,0),z-.13),float3(lo.x,hi.y,z+.03),6,h);
+    ppBox(ro,rd,float3(hi.x,lo.y,z-.13),float3(hi+float2(border,0),z+.03),6,h);
+    ppBox(ro,rd,float3(lo.x-border,hi.y,z-.14),float3(hi+float2(border,.07),z+.03),6,h);
+    ppBox(ro,rd,float3(lo-float2(.13,.075),z-.23),float3(hi.x+.13,lo.y+.008,z+.09),6,h);
+    for(int k=1;k<4;++k) {
+        float x=mix(lo.x,hi.x,float(k)*.25);
+        ppBox(ro,rd,float3(x-.018,lo.y,z-.085),float3(x+.018,hi.y,z-.015),6,h);
+    }
+    float rail=center.y-.04;
+    ppBox(ro,rd,float3(lo.x,rail-.025,z-.09),float3(hi.x,rail+.025,z-.015),6,h);
+}
+
+// The surrounding street is a compact connected set of complete solids. Every
+// cottage has both roof slopes, both end gables, side/rear walls and a plinth.
+static void ppStreetBuilding(uint id,thread float3 &lo,thread float3 &hi,
+                             thread float &ridge,thread bool &alongZ) {
+    alongZ=true;
+    switch(id) {
+        case 0:lo=float3(6.78,0,1.78);hi=float3(9.54,3.08,7.25);ridge=4.83;break;
+        case 1:lo=float3(6.72,0,7.20);hi=float3(10.34,3.73,11.96);ridge=5.31;alongZ=false;break;
+        case 2:lo=float3(6.54,.44,11.88);hi=float3(9.31,4.16,17.52);ridge=5.98;break;
+        case 3:lo=float3(-8.91,0,-.02);hi=float3(-5.44,3.18,5.84);ridge=4.75;break;
+        case 4:lo=float3(-9.34,0,5.72);hi=float3(-5.31,3.47,10.68);ridge=5.02;alongZ=false;break;
+        case 5:lo=float3(-5.28,.12,9.06);hi=float3(-2.01,3.58,14.22);ridge=5.12;break;
+        case 6:lo=float3(.20,.80,14.18);hi=float3(3.60,4.32,19.28);ridge=6.16;alongZ=false;break;
+        case 7:lo=float3(9.22,1.25,13.80);hi=float3(12.82,4.82,20.24);ridge=6.38;break;
+        case 8:lo=float3(4.58,2.92,22.25);hi=float3(7.42,5.81,27.18);ridge=7.41;break;
+        case 9:lo=float3(-13.62,0,-1.85);hi=float3(-10.03,2.84,4.45);ridge=4.38;alongZ=false;break;
+        case 10:lo=float3(11.92,0,.98);hi=float3(15.24,2.69,6.28);ridge=4.29;break;
+        case 11:lo=float3(-16.82,0,7.58);hi=float3(-12.71,3.53,13.68);ridge=5.17;break;
+        case 12:lo=float3(15.13,.30,10.31);hi=float3(18.92,3.87,16.26);ridge=5.31;alongZ=false;break;
+        default:lo=float3(-12.38,.42,11.84);hi=float3(-9.02,4.02,17.25);ridge=5.62;break;
+    }
+}
+
+static float3 ppStreetLamp(uint id) {
+    if(id==0)return float3(6.91,1.69,1.52);
+    if(id==1)return float3(-5.63,1.76,1.01);
+    return float3(6.50,2.29,8.28);
+}
+
+static float ppTownGroundHeight(float2 p);
+
+static void ppStreetHouse(float3 ro,float3 rd,uint id,thread PPIntersection &h) {
+    float3 lo,hi;float ridge;bool alongZ;
+    ppStreetBuilding(id,lo,hi,ridge,alongZ);
+    float footing=min(lo.y-.02,ppTownGroundHeight(lo.xz)-.055);
+    float frontExtension=lo.y-ppTownGroundHeight(lo.xz)>.15?1.0:.30;
+    if(!ppBounds(ro,rd,float3(lo.x-.25,footing,lo.z-frontExtension),float3(hi.x+.25,ridge+.14,hi.z+.25),h.distance))return;
+    ppBox(ro,rd,lo,hi,20+id,h);
+    ppBox(ro,rd,float3(lo.x-.055,footing,lo.z-.055),float3(hi.x+.055,lo.y+.25,hi.z+.055),4,h);
+    float x0=lo.x-.18,x1=hi.x+.18,z0=lo.z-.22,z1=hi.z+.22;
+    float eave=hi.y;
+    if(alongZ) {
+        float cx=mix(lo.x,hi.x,.47);
+        ppQuad(ro,rd,float3(x0,eave,z0),float3(cx,ridge,z0),float3(cx+.035,ridge-.08,z1),float3(x0,eave,z1),60+id,h);
+        ppQuad(ro,rd,float3(cx,ridge,z0),float3(x1,eave,z0),float3(x1,eave,z1),float3(cx+.035,ridge-.08,z1),60+id,h);
+        ppTriangle(ro,rd,float3(x0,eave,z0),float3(x1,eave,z0),float3(cx,ridge,z0),20+id,h);
+        ppTriangle(ro,rd,float3(x1,eave,z1),float3(x0,eave,z1),float3(cx+.035,ridge-.08,z1),20+id,h);
+    } else {
+        float cz=mix(lo.z,hi.z,.49);
+        ppQuad(ro,rd,float3(x0,eave,z0),float3(x1,eave,z0),float3(x1,ridge-.04,cz),float3(x0,ridge,cz),60+id,h);
+        ppQuad(ro,rd,float3(x0,ridge,cz),float3(x1,ridge-.04,cz),float3(x1,eave,z1),float3(x0,eave,z1),60+id,h);
+        ppTriangle(ro,rd,float3(x0,eave,z0),float3(x0,eave,z1),float3(x0,ridge,cz),20+id,h);
+        ppTriangle(ro,rd,float3(x1,eave,z1),float3(x1,eave,z0),float3(x1,ridge-.04,cz),20+id,h);
+    }
+    // A matching dark soffit seals the entire roof volume at the overhang.
+    ppQuad(ro,rd,float3(x0,eave,z0),float3(x1,eave,z0),float3(x1,eave,z1),float3(x0,eave,z1),6,h);
+    // Solid eave fascias, corner posts and framed openings complete each facade.
+    ppBox(ro,rd,float3(x0,hi.y-.07,z0),float3(x1,hi.y+.025,lo.z+.025),6,h);
+    for(int side=0;side<2;++side) {
+        float x=side==0?lo.x:hi.x;
+        ppBox(ro,rd,float3(x-.055,lo.y+.19,lo.z-.035),float3(x+.055,hi.y+.015,lo.z+.065),6,h);
+    }
+    float width=hi.x-lo.x,height=hi.y-lo.y;
+    float windowY=lo.y+height*.68;
+    ppWindowGeometry(ro,rd,float2(lo.x+width*.27,windowY),float2(.48,.76),lo.z-.015,h,40+id);
+    ppWindowGeometry(ro,rd,float2(lo.x+width*.73,windowY+.035),float2(.43,.73),lo.z-.015,h,40+id);
+    if(alongZ)ppWindowGeometry(ro,rd,float2(mix(lo.x,hi.x,.47),hi.y+.36),float2(.25,.37),z0-.012,h,40+id);
+    float doorX=lo.x+width*.52;
+    ppBox(ro,rd,float3(doorX-.29,lo.y+.04,lo.z-.055),float3(doorX+.29,lo.y+1.19,lo.z+.005),90+id,h);
+    ppBox(ro,rd,float3(doorX-.39,lo.y,lo.z-.30),float3(doorX+.39,lo.y+.085,lo.z+.08),4,h);
+    if(lo.y-ppTownGroundHeight(float2(doorX,lo.z))>.15) {
+        for(uint step=0;step<3u;++step) {
+            float z=lo.z-.28-float(step)*.22;
+            float top=mix(lo.y+.02,ppTownGroundHeight(float2(doorX,z))+.08,float(step+1u)/3.);
+            ppBox(ro,rd,float3(doorX-.42,footing,z-.23),float3(doorX+.42,top,z+.02),4,h);
+        }
+    }
+    // The lane-facing side gets actual framed glass too, not an unshaded void.
+    if(id<3) {
+        PPIntersection local={h.distance,float3(0),float3(0),0};
+        float3 localRO=ro.zyx,localRD=rd.zyx;
+        for(int window=0;window<2;++window) {
+            float z=mix(lo.z,hi.z,window==0?.29:.72);
+            ppWindowGeometry(localRO,localRD,float2(z,windowY),float2(.47,.74),lo.x-.012,local,40+id);
+        }
+        if(local.distance<h.distance)h={local.distance,local.point.zyx,local.normal.zyx,local.material};
+    }
+}
+
+static float ppLaneCenter(float z) {
+    return .25+5.69*smoothstep(-2.,2.,z)+3.45*smoothstep(17.,23.,z)
+         -6.1*smoothstep(28.,38.,z)-4.1*smoothstep(38.,46.,z)
+         +5.0*smoothstep(46.,57.,z)+7.0*smoothstep(57.,69.,z);
+}
+
+// The village is built in world space around the complete camera circuit.
+// The original fourteen close cottages retain their detailed construction;
+// these irregularly grouped houses close the other streets and uphill town.
+struct PPTownBuilding {
+    float3 origin;
+    float2 halfSize;
+    float eave;
+    float ridge;
+    float angle;
+    uint style;
+    float2 rotation;
+};
+
+static uint ppTownBuildingCount() { return 72u; }
+static float ppTownGroundHeight(float2 p) {
+    float z=p.y;
+    if(z<8.)return 0.;
+    if(z<14.)return (z-8.)*.13;
+    if(z<24.)return .78+(z-14.)*.26;
+    if(z<39.)return 3.38+(z-24.)*.188;
+    if(z<62.)return 6.20+(z-39.)*.10;
+    return 8.50+min(z-62.,100.)*.035;
+}
+
+constant float4 ppTownSites[72] = {
+    float4(-12,-8,2.8,2.6),float4(-19,-5,2.7,2.6),float4(-28,2,2.8,3.0),
+    float4(-28,10.75,2.7,3.1),float4(-22,23.75,2.7,2.8),float4(-15,29,2.8,2.7),
+    float4(-9,33.25,2.7,2.6),float4(-1,34,2.7,2.8),float4(15,29,2.7,3.0),
+    float4(-10,-14.5,3.0,2.8),float4(-22,-20.5,2.9,3.1),float4(-36,-11,2.7,3.0),
+    float4(-38,-2,3.2,3.0),float4(-39,9,2.8,3.1),float4(-35,21,3.0,3.0),
+    float4(-28,32,2.9,3.3),float4(-17,39,3.0,2.9),float4(-7,44,2.8,3.2),
+    float4(16.75,21.75,2.8,2.8),float4(23,17,2.6,3.0),float4(24,8,2.9,3.0),
+    float4(23,-1,3.0,2.6),float4(17,-8,3.0,2.7),float4(11,-14,2.8,2.9),
+    float4(5,-27,2.6,2.9),float4(-5,-25.25,2.8,2.5),float4(-19,-27,3.0,2.8),
+    float4(6,48,2.9,3.0),float4(19,44,3.0,2.8),float4(27,38,2.9,3.2),
+    float4(36,26,3.2,2.8),float4(38,15,2.8,3.1),float4(39,3,2.9,3.0),
+    float4(34,-10,3.0,2.8),float4(25,-22,3.2,3.1),float4(13,-29,2.8,3.0),
+    float4(-30,46,3.0,2.8),float4(-20,53,2.9,3.1),float4(-8,56,3.2,3.0),
+    float4(11,55,2.7,3.2),float4(18,52,3.0,2.9),float4(29,46,3.2,3.0),
+    float4(40,38,3.0,3.1),float4(47,25,2.7,3.2),float4(48,12,2.9,3.0),
+    float4(-48,-5,3.2,3.0),float4(-48,8,3.0,3.1),float4(-46,22,3.1,2.8),
+    float4(-43,37,3.0,3.1),float4(-41,50,3.2,2.8),float4(-31,61,3.0,3.1),
+    float4(-18,67,3.1,3.0),float4(-5,69,2.8,3.2),float4(3,69,3.1,2.9),
+    float4(-34,-24,3.0,3.0),float4(-25,-39,3.0,2.8),float4(-11,-39,3.1,3.0),
+    float4(6,-39,3.0,3.1),float4(17,-39,3.1,3.0),float4(31,-34,2.9,3.0),
+    float4(43,-23,3.1,3.0),float4(48,-9,2.9,3.2),float4(53,3,3.0,3.0),
+    float4(22,65,3.0,3.1),float4(36,59,2.9,3.0),float4(48,49,3.1,2.9),
+    float4(57,35,2.9,3.2),float4(58,19,3.0,3.0),float4(-54,39,3.1,3.0),
+    float4(-53,55,3.1,3.0),float4(-42,70,3.1,3.0),float4(-28,77,3.0,3.0)
+};
+
+static PPTownBuilding ppTownBuilding(uint id) {
+    float4 site=ppTownSites[min(id,71u)];
+    float seed=float((id*37u+17u)%101u)*.01,second=float((id*61u+31u)%103u)/102.;
+    float eave=2.45+seed*1.65+(id%7u==0u?.72:0.);
+    const float angles[12]={-.09,.24,-.18,-.18,.31,-.33,.16,.42,-.27,.07,-.41,.12};
+    const float2 rotations[12]={float2(.9959527,-.0898786),float2(.9713380,.2377026),
+        float2(.9838437,-.1790296),float2(.9838437,-.1790296),float2(.9523336,.3050586),
+        float2(.9460423,-.3240430),float2(.9872273,.1593182),float2(.9130889,.4077605),
+        float2(.9637709,-.2667314),float2(.9975510,.0699428),float2(.9171208,-.3986093),float2(.9928086,.1197122)};
+    uint orientation=id%12u;
+    return {float3(site.x,ppTownGroundHeight(site.xy),site.y),site.zw,eave,
+            eave+1.35+second*.98,angles[orientation],id%5u,rotations[orientation]};
+}
+static float3 ppTownDirectionToWorld(float3 p,PPTownBuilding b) {
+    float c=b.rotation.x,s=b.rotation.y;
+    return float3(c*p.x+s*p.z,p.y,-s*p.x+c*p.z);
+}
+static float3 ppTownToWorld(float3 p,PPTownBuilding b) {
+    return b.origin+ppTownDirectionToWorld(p,b);
+}
+static float3 ppTownDirectionToLocal(float3 p,PPTownBuilding b) {
+    float c=b.rotation.x,s=b.rotation.y;
+    return float3(c*p.x-s*p.z,p.y,s*p.x+c*p.z);
+}
+static float3 ppTownToLocal(float3 p,PPTownBuilding b) {
+    return ppTownDirectionToLocal(p-b.origin,b);
+}
+
+static bool ppVisibleBounds(float3 ro,float3 rd,float3 lo,float3 hi,float limit) {
+    float3 inv=1./(rd+select(float3(-.0000001),float3(.0000001),rd>=0.));
+    float3 a=(lo-ro)*inv,b=(hi-ro)*inv,n=min(a,b),f=max(a,b);
+    float near=max(n.x,max(n.y,n.z)),far=min(f.x,min(f.y,f.z));
+    return far>max(near,.001)&&near<limit;
+}
+
+static void ppTownHouse(float3 ro,float3 rd,uint id,thread PPIntersection &h) {
+    PPTownBuilding b=ppTownBuilding(id);
+    float3 o=ppTownToLocal(ro,b),r=ppTownDirectionToLocal(rd,b);
+    float w=b.halfSize.x,d=b.halfSize.y;
+    if(!ppVisibleBounds(o,r,float3(-w-.42,-1.4,-d-.42),float3(w+.42,b.ridge+.85,d+.42),h.distance))return;
+    PPIntersection local={h.distance,float3(0),float3(0),0};
+    float jetty=b.style==0u?.16:(b.style==3u?.10:0.);
+    ppBox(o,r,float3(-w,-1.3,-d),float3(w,b.eave,d),2000u+id,local);
+    ppBox(o,r,float3(-w-.04,-1.35,-d-.04),float3(w+.04,.29,d+.04),4,local);
+    if(jetty>0.)ppBox(o,r,float3(-w-jetty,b.eave*.48,-d-jetty),float3(w+jetty,b.eave,d+jetty),2000u+id,local);
+    float x0=-w-.18-jetty,x1=w+.18+jetty,z0=-d-.20-jetty,z1=d+.20+jetty;
+    // Alternate ridge direction and slightly offset the apex like built timber.
+    if(b.style==1u||b.style==4u) {
+        float peak=.12;
+        ppQuad(o,r,float3(x0,b.eave,z0),float3(x1,b.eave,z0),float3(x1,b.ridge,peak),float3(x0,b.ridge,peak),2100u+id,local);
+        ppQuad(o,r,float3(x0,b.ridge,peak),float3(x1,b.ridge,peak),float3(x1,b.eave,z1),float3(x0,b.eave,z1),2100u+id,local);
+        ppTriangle(o,r,float3(x0,b.eave,z0),float3(x0,b.eave,z1),float3(x0,b.ridge,peak),2000u+id,local);
+        ppTriangle(o,r,float3(x1,b.eave,z1),float3(x1,b.eave,z0),float3(x1,b.ridge,peak),2000u+id,local);
+    } else {
+        float peak=-.10;
+        ppQuad(o,r,float3(x0,b.eave,z0),float3(peak,b.ridge,z0),float3(peak+.07,b.ridge-.06,z1),float3(x0,b.eave,z1),2100u+id,local);
+        ppQuad(o,r,float3(peak,b.ridge,z0),float3(x1,b.eave,z0),float3(x1,b.eave,z1),float3(peak+.07,b.ridge-.06,z1),2100u+id,local);
+        ppTriangle(o,r,float3(x0,b.eave,z0),float3(x1,b.eave,z0),float3(peak,b.ridge,z0),2000u+id,local);
+        ppTriangle(o,r,float3(x1,b.eave,z1),float3(x0,b.eave,z1),float3(peak+.07,b.ridge-.06,z1),2000u+id,local);
+    }
+    ppQuad(o,r,float3(x0,b.eave,z0),float3(x1,b.eave,z0),float3(x1,b.eave,z1),float3(x0,b.eave,z1),2000u+id,local);
+    if(id%3u!=1u) {
+        float chimneyX=w*.53,chimneyZ=d*.35;
+        ppBox(o,r,float3(chimneyX-.19,b.eave,chimneyZ-.22),float3(chimneyX+.19,b.ridge+.68,chimneyZ+.22),4,local);
+        ppBox(o,r,float3(chimneyX-.23,b.ridge+.62,chimneyZ-.26),float3(chimneyX+.23,b.ridge+.78,chimneyZ+.26),4,local);
+    }
+    if(local.distance<h.distance)h={local.distance,ppTownToWorld(local.point,b),normalize(ppTownDirectionToWorld(local.normal,b)),local.material};
+}
+
+// Stackless spatial bounds for the unchanged town solids. Leaves index the
+// original building IDs; skipping a subtree changes no intersection geometry.
+// Bounds include a 2mm numerical margin around the existing local envelopes.
+struct PPTownTraceNode { float4 lowAndEscape; float4 highAndLeaf; };
+constant PPTownTraceNode ppTownTree[63] = {
+    {float4(-58.306695,-1.402000,-43.541658,63.),float4(62.519305,16.254412,80.806821,0.)},
+    {float4(-52.541658,-1.402000,-43.541658,32.),float4(62.519305,9.053078,24.979027,0.)},
+    {float4(-52.541658,-1.402000,-43.336687,17.),float4(8.308174,9.053078,24.979027,0.)},
+    {float4(-39.508979,-1.402000,-43.336687,10.),float4(8.308174,6.971676,-7.229093,0.)},
+    {float4(-39.508979,-1.402000,-43.336687,7.),float4(-17.550054,6.514627,-7.229093,0.)},
+    {float4(-37.923186,-1.402000,-43.336687,6.),float4(-20.562247,6.514627,-20.076814,2.)},
+    {float4(-39.508979,-1.402000,-25.053648,7.),float4(-17.550054,6.258980,-7.229093,10.)},
+    {float4(-22.943221,-1.402000,-43.236991,10.),float4(8.308174,6.971676,-11.046681,0.)},
+    {float4(-15.306695,-1.402000,-43.236991,9.),float4(8.308174,6.971676,-23.420004,18.)},
+    {float4(-22.943221,-1.402000,-30.782258,10.),float4(-1.176200,6.498765,-11.046681,27.)},
+    {float4(-52.541658,-1.402000,-11.299186,17.),float4(-8.519599,9.053078,24.979027,0.)},
+    {float4(-52.541658,-1.402000,-8.666817,14.),float4(-34.085266,6.682569,13.186512,0.)},
+    {float4(-51.852339,-1.402000,-8.666817,13.),float4(-34.085266,6.682569,1.733519,38.)},
+    {float4(-52.541658,-1.402000,3.406491,14.),float4(-35.033578,6.333000,13.186512,46.)},
+    {float4(-38.979027,-1.402000,-11.299186,17.),float4(-8.519599,9.053078,24.979027,0.)},
+    {float4(-22.750436,-1.402000,-11.299186,16.),float4(-8.519599,6.426922,-1.322927,54.)},
+    {float4(-38.979027,-1.402000,-1.943221,17.),float4(-24.217742,9.053078,24.979027,63.)},
+    {float4(2.340177,-1.402000,-43.541658,32.),float4(62.519305,8.890392,23.519305,0.)},
+    {float4(2.340177,-1.402000,-43.541658,25.),float4(52.087326,7.050824,-4.692584,0.)},
+    {float4(2.340177,-1.402000,-43.541658,22.),float4(21.593509,7.050824,-10.316402,0.)},
+    {float4(2.340177,-1.402000,-43.541658,21.),float4(21.593509,5.988725,-34.458342,74.)},
+    {float4(7.403712,-1.402000,-32.782879,22.),float4(16.608259,7.050824,-10.316402,82.)},
+    {float4(20.274918,-1.402000,-37.794850,25.),float4(52.087326,6.195696,-4.692584,0.)},
+    {float4(27.292460,-1.402000,-37.794850,24.),float4(46.815138,6.195696,-19.275469,90.)},
+    {float4(20.274918,-1.402000,-26.673231,25.),float4(52.087326,6.123853,-4.692584,99.)},
+    {float4(12.617786,-1.402000,-12.226661,32.),float4(62.519305,8.890392,23.519305,0.)},
+    {float4(12.617786,-1.402000,-12.226661,29.),float4(28.113941,7.537696,21.356201,0.)},
+    {float4(12.617786,-1.402000,-12.226661,28.),float4(26.624852,7.537696,2.253808,110.)},
+    {float4(18.845931,-1.402000,3.816355,29.),float4(28.113941,6.974147,21.356201,118.)},
+    {float4(33.622537,-1.402000,-1.183645,32.),float4(62.519305,8.890392,23.519305,0.)},
+    {float4(33.622537,-1.402000,-1.183645,31.),float4(43.113941,7.219833,19.529062,126.)},
+    {float4(43.886059,-1.402000,-0.979027,32.),float4(62.519305,8.890392,23.519305,135.)},
+    {float4(-58.306695,1.393000,18.056123,63.),float4(60.856327,16.254412,80.806821,0.)},
+    {float4(-58.306695,1.458000,18.379769,48.),float4(-2.778708,16.254412,80.806821,0.)},
+    {float4(-58.306695,1.458000,18.379769,41.),float4(-2.778708,12.450588,48.470092,0.)},
+    {float4(-58.306695,1.458000,18.379769,38.),float4(-24.065649,12.450588,43.236991,0.)},
+    {float4(-58.306695,1.458000,18.379769,37.),float4(-42.117840,11.550863,43.236991,146.)},
+    {float4(-46.724531,3.482000,27.743723,38.),float4(-24.065649,12.450588,40.815138,154.)},
+    {float4(-25.955570,1.913000,19.729703,41.),float4(-2.778708,12.377098,48.470092,0.)},
+    {float4(-25.955570,1.913000,19.729703,40.),float4(-10.940730,9.685941,32.997070,162.)},
+    {float4(-21.271775,3.717000,29.769501,41.),float4(-2.778708,12.377098,48.470092,171.)},
+    {float4(-56.752584,5.498000,42.483647,48.),float4(-3.824205,16.254412,80.806821,0.)},
+    {float4(-56.752584,5.898000,46.009808,45.),float4(-27.003070,16.254412,74.541658,0.)},
+    {float4(-56.752584,6.398000,51.340177,44.),float4(-37.406491,16.254412,74.541658,182.)},
+    {float4(-45.283646,5.898000,46.009808,45.),float4(-27.003070,14.763637,65.077411,190.)},
+    {float4(-33.697567,5.498000,42.483647,48.),float4(-3.824205,15.245608,80.806821,0.)},
+    {float4(-33.697567,5.498000,42.483647,47.),float4(-15.936445,13.667873,57.210282,198.)},
+    {float4(-31.806821,6.498000,51.985167,48.),float4(-3.824205,15.245608,80.806821,207.)},
+    {float4(-9.172826,1.393000,18.056123,63.),float4(60.856327,15.052657,73.431736,0.)},
+    {float4(-9.172826,1.393000,18.056123,56.),float4(23.241270,15.052657,73.431736,0.)},
+    {float4(-5.163826,1.393000,18.056123,53.),float4(23.241270,13.655814,48.111815,0.)},
+    {float4(11.078813,1.393000,18.056123,52.),float4(20.443877,9.668676,33.130298,218.)},
+    {float4(-5.163826,3.858000,29.785641,53.),float4(23.241270,13.655814,48.111815,226.)},
+    {float4(-9.172826,5.698000,44.038876,56.),float4(22.271775,15.052657,73.431736,0.)},
+    {float4(-9.172826,7.343000,64.568264,55.),float4(7.407892,15.052657,73.431736,234.)},
+    {float4(2.119358,5.698000,44.038876,56.),float4(22.271775,14.501500,59.122087,243.)},
+    {float4(18.003070,2.166000,20.420405,63.),float4(60.856327,14.994794,69.077411,0.)},
+    {float4(22.684104,2.166000,20.420405,60.),float4(60.856327,12.454784,42.502496,0.)},
+    {float4(22.684104,2.354000,22.242396,59.),float4(40.088767,12.454784,42.502496,254.)},
+    {float4(42.673070,2.166000,20.420405,60.),float4(60.856327,11.061814,39.104699,262.)},
+    {float4(18.003070,4.610000,33.978092,63.),float4(52.407892,14.994794,69.077411,0.)},
+    {float4(24.465100,4.610000,33.978092,62.),float4(43.939117,12.480941,50.410500,270.)},
+    {float4(18.003070,5.798000,44.716508,63.),float4(52.407892,14.994794,69.077411,279.)},
+};
+constant uchar ppTownLeafIDs[72] = {
+    55,54,10,11,56,24,26,25,9,45,12,46,13,0,1,2,3,14,57,58,35,23,59,60,34,33,61,22,21,20,19,31,32,44,62,67,68,47,48,15,4,5,6,16,17,69,70,49,50,36,37,38,51,71,18,8,7,28,52,53,27,39,40,29,30,43,66,42,41,65,64,63
+};
+static void ppTownTrace(float3 ro,float3 rd,thread PPIntersection &h) {
+    uint nodeIndex=0u;
+    while(nodeIndex<63u) {
+        PPTownTraceNode node=ppTownTree[nodeIndex];
+        if(!ppVisibleBounds(ro,rd,node.lowAndEscape.xyz,node.highAndLeaf.xyz,h.distance)) {
+            nodeIndex=uint(node.lowAndEscape.w);
+            continue;
+        }
+        uint leaf=uint(node.highAndLeaf.w),count=leaf&3u,first=leaf>>2u;
+        for(uint j=0u;j<count;++j)ppTownHouse(ro,rd,uint(ppTownLeafIDs[first+j]),h);
+        ++nodeIndex;
+    }
+}
+
+static float ppTownRoadDistance(float2 p) {
+    float center=ppLaneCenter(p.y);
+    float narrow=mix(1.8,.72,smoothstep(1.,7.,p.y))+.5*smoothstep(18.,28.,p.y);
+    float road=abs(p.x-center)-narrow;
+    // A winding western loop connects the inn apron to the uphill street.
+    const float2 west[9]={float2(.0,-2),float2(-10,-3.5),float2(-17,-2),float2(-22,5),
+        float2(-23,13),float2(-17,22),float2(-7,28),float2(2,30),float2(9.6,28)};
+    for(uint i=0;i<8u;++i)road=min(road,ppSegment(p,west[i],west[i+1u])-1.35);
+    // The outer lanes continue behind the visible houses instead of ending
+    // in an untextured flat apron when the camera turns back across town.
+    const float2 outer[14]={float2(-13,-20),float2(-24,-14),float2(-32,-3),float2(-32,13),
+        float2(-25,27),float2(-12,37),float2(3,42),float2(20,37),float2(30,23),
+        float2(30,5),float2(24,-10),float2(12,-19),float2(-1,-23),float2(-13,-20)};
+    for(uint i=0;i<13u;++i)road=min(road,ppSegment(p,outer[i],outer[i+1u])-1.2);
+    float apron=max(abs(p.x+.25)-4.5,abs(p.y-.65)-2.1);
+    return min(road,apron);
+}
+
+static void ppEllipsoid(float3 ro,float3 rd,float3 center,float3 radius,uint material,thread PPIntersection &h) {
+    if(!ppVisibleBounds(ro,rd,center-radius,center+radius,h.distance))return;
+    float3 o=(ro-center)/radius,r=rd/radius;
+    float a=dot(r,r),b=dot(o,r),c=dot(o,o)-1.,disc=b*b-a*c;
+    if(disc<=0.)return;
+    float d=(-b-sqrt(disc))/a;
+    if(d>.001&&d<h.distance) {
+        float3 point=ro+rd*d,normal=normalize((point-center)/(radius*radius));
+        h={d,point,normal,material};
+    }
+}
+
+static void ppLeafCrown(float3 ro,float3 rd,float3 center,float3 radius,uint material,thread PPIntersection &h) {
+    if(!ppVisibleBounds(ro,rd,center-radius,center+radius,h.distance))return;
+    // Three overlapping, differently raised crowns stay within the parent
+    // envelope, breaking the smooth egg profile without a billboard or LOD cut.
+    ppEllipsoid(ro,rd,center+radius*float3(-.25,-.08,-.27),radius*float3(.66,.87,.62),material,h);
+    ppEllipsoid(ro,rd,center+radius*float3(.26,.05,.25),radius*float3(.62,.85,.64),material,h);
+    ppEllipsoid(ro,rd,center+radius*float3(-.12,.28,.25),radius*float3(.52,.71,.61),material,h);
+}
+
+// Fixed scenery data is precomputed once instead of repeating uniform
+// trigonometry, hashes and square roots for every display pixel.
+constant float4 ppHillPose[12] = {
+    float4(221.615601,-18.151611,0.000000,110.545166),
+    float4(187.636368,-19.000488,108.331909,107.998535),
+    float4(117.937462,-15.707153,204.273697,117.878540),
+    float4(-0.000009,-20.837402,205.948486,102.487793),
+    float4(-114.484268,-16.891113,198.292542,114.326660),
+    float4(-200.723480,-16.409912,115.887764,115.770264),
+    float4(-212.948044,-19.637480,-0.000019,106.087563),
+    float4(-197.449951,-17.057899,-113.997841,113.826302),
+    float4(-110.737816,-18.175598,-191.803574,110.473206),
+    float4(0.000003,-17.663269,-224.464264,112.010193),
+    float4(116.545700,-16.184326,-201.863113,116.447021),
+    float4(180.820892,-20.349609,-104.396919,103.951172)
+};
+constant float2 ppHillExtent[12] = {
+    float2(66.019897,110.171509),
+    float2(63.331787,108.332275),
+    float2(73.760681,115.467834),
+    float2(57.514893,104.352295),
+    float2(70.011475,112.902588),
+    float2(71.535278,113.945190),
+    float2(61.314648,106.952126),
+    float2(69.483322,112.541214),
+    float2(65.943939,110.119537),
+    float2(67.566315,111.229584),
+    float2(72.249634,114.433960),
+    float2(59.059570,105.409180)
+};
+constant float4 ppCrestPose[108] = {
+    float4(207.117432,43.387040,-37.999956,4.168040),
+    float4(209.377319,45.652637,-26.275635,3.292334),
+    float4(206.665405,46.693189,-16.599609,4.343201),
+    float4(202.315796,47.043579,-7.086926,6.028674),
+    float4(202.999268,47.230356,-0.805420,5.763829),
+    float4(206.521851,47.299093,7.327637,4.398828),
+    float4(207.954468,46.450598,19.619224,3.843689),
+    float4(202.064575,44.807780,28.932617,6.126022),
+    float4(202.585541,43.514341,36.027344,5.924148),
+    float4(195.453207,40.062008,69.485619,3.453256),
+    float4(188.723627,41.996247,78.206535,4.021924),
+    float4(184.850789,43.065634,85.693783,3.870935),
+    float4(176.436898,43.561279,92.217264,5.430585),
+    float4(170.676674,43.596305,97.943868,6.254099),
+    float4(167.849481,43.541231,106.019817,5.638147),
+    float4(167.475275,43.140936,117.086907,3.619476),
+    float4(159.204973,41.913471,121.339223,5.570978),
+    float4(160.061127,40.737746,132.079500,3.202737),
+    float4(139.921528,53.949948,171.573383,5.264317),
+    float4(133.081752,55.773073,178.682110,4.203943),
+    float4(125.700659,56.647725,181.366585,4.733160),
+    float4(117.290730,57.316338,185.528280,4.965982),
+    float4(107.379663,57.414726,189.087638,5.691785),
+    float4(102.128381,57.256669,191.696312,5.833789),
+    float4(94.861017,56.772836,200.662032,4.233081),
+    float4(87.593262,55.784118,203.588070,4.659274),
+    float4(79.678207,54.006190,211.904122,3.402075),
+    float4(37.140037,32.455696,193.872865,3.229304),
+    float4(28.947013,33.991216,192.743409,3.666968),
+    float4(16.074699,35.637587,192.805909,3.642749),
+    float4(7.865073,36.090582,190.707764,4.455780),
+    float4(1.301261,36.323211,192.131792,3.903969),
+    float4(-9.917000,35.942935,189.833252,4.794653),
+    float4(-17.437020,35.253210,187.975829,5.514404),
+    float4(-26.855233,34.370302,193.888976,3.223060),
+    float4(-36.939461,32.139205,187.477782,5.707397),
+    float4(-77.952325,49.432478,205.017362,3.371317),
+    float4(-81.412519,50.394916,197.204075,5.322925),
+    float4(-90.841380,51.729929,197.085023,3.536035),
+    float4(-101.521629,52.637114,190.368913,3.720561),
+    float4(-107.832376,52.684939,184.627573,4.424561),
+    float4(-113.460534,52.292189,178.288427,5.461426),
+    float4(-122.424460,51.863599,176.940866,4.176886),
+    float4(-130.039717,50.783426,172.528584,4.182125),
+    float4(-137.182052,49.326888,168.210261,4.247461),
+    float4(-166.500094,50.629985,139.197577,5.518573),
+    float4(-171.657874,52.703014,128.402743,5.879199),
+    float4(-178.091602,53.649879,125.818770,4.220782),
+    float4(-181.072350,54.365930,113.056966,5.693089),
+    float4(-187.703770,54.662038,106.813563,4.677344),
+    float4(-192.052007,54.432765,100.016572,4.535059),
+    float4(-193.107595,53.339191,89.309823,6.255252),
+    float4(-200.572557,52.914805,86.641056,4.267198),
+    float4(-203.714678,51.115265,77.277174,5.027002),
+    float4(-200.698203,37.497311,37.300764,3.296814),
+    float4(-195.843554,39.216084,26.367170,5.177991),
+    float4(-194.927782,40.089689,18.949228,5.532852),
+    float4(-198.904099,41.135631,7.824690,3.992029),
+    float4(-197.849411,41.244960,-1.342302,4.400720),
+    float4(-196.446090,40.998203,-7.987040,4.944507),
+    float4(-195.368208,40.224659,-17.920549,5.362186),
+    float4(-200.684614,39.551612,-25.795916,3.302078),
+    float4(-196.965619,37.838182,-34.731545,4.743188),
+    float4(-204.882021,47.988215,-74.500135,3.708594),
+    float4(-193.093671,49.928039,-82.484558,6.117603),
+    float4(-194.211930,51.049318,-90.536931,4.182184),
+    float4(-187.621412,51.805204,-99.545055,4.648537),
+    float4(-186.125447,52.115679,-108.567536,3.402454),
+    float4(-183.036415,51.983900,-113.818283,3.421753),
+    float4(-175.013269,51.058902,-122.501884,4.431750),
+    float4(-171.103804,49.957565,-130.398924,4.213655),
+    float4(-168.091548,48.150597,-140.527757,3.262061),
+    float4(-134.790741,43.535704,-160.138287,4.516138),
+    float4(-126.777969,44.867546,-162.038963,5.430774),
+    float4(-117.936918,45.958416,-164.838454,6.204260),
+    float4(-111.427902,47.096620,-174.015436,4.385725),
+    float4(-102.127546,47.317353,-178.821603,4.574792),
+    float4(-94.906831,46.946224,-178.809768,5.977777),
+    float4(-88.546345,46.526237,-190.512323,3.282921),
+    float4(-78.641554,45.197204,-189.527193,5.532568),
+    float4(-74.428757,44.113927,-198.078011,3.479272),
+    float4(-35.872556,45.829607,-208.505280,4.734106),
+    float4(-27.626951,47.082165,-205.120514,6.045703),
+    float4(-17.892850,48.474235,-207.260407,5.216495),
+    float4(-8.329343,48.996206,-204.902588,6.130149),
+    float4(-1.953123,49.424096,-208.625397,4.687561),
+    float4(7.525424,49.009992,-204.632233,6.234912),
+    float4(19.719485,48.345852,-208.245636,4.834718),
+    float4(28.697756,47.048628,-206.962310,5.332007),
+    float4(36.984316,45.514536,-207.265045,5.214697),
+    float4(76.590333,51.738497,-208.206236,4.162695),
+    float4(85.256719,53.627076,-201.679259,4.673938),
+    float4(92.248948,54.631506,-199.225215,4.142734),
+    float4(102.776726,55.553779,-195.037803,3.508209),
+    float4(111.700435,55.727296,-189.807291,3.534521),
+    float4(117.029079,55.469508,-185.298980,4.015018),
+    float4(121.743114,54.602901,-177.182433,5.825464),
+    float4(132.361194,53.527503,-174.727053,4.592200),
+    float4(137.636047,52.213131,-169.951256,5.172882),
+    float4(147.457646,34.695911,-124.935730,5.766809),
+    float4(155.494027,36.533679,-118.910836,4.237244),
+    float4(154.966099,37.043213,-111.239536,5.900722),
+    float4(162.956687,38.051641,-103.498792,4.718970),
+    float4(168.629068,38.330965,-97.199326,4.035925),
+    float4(169.445682,37.998621,-89.107170,5.329736),
+    float4(173.665208,37.011775,-77.978967,6.069815),
+    float4(176.555623,36.189394,-72.265037,6.206909),
+    float4(187.726639,35.119106,-68.388920,3.209082)
+};
+constant float2 ppCrestExtent[108] = {
+    float2(0.750013,4.000036),
+    float2(1.533255,6.247601),
+    float2(1.727612,6.805322),
+    float2(1.875009,7.228286),
+    float2(1.093442,4.985529),
+    float2(0.844196,4.270300),
+    float2(1.790527,6.985859),
+    float2(1.880627,7.244409),
+    float2(1.332861,5.672559),
+    float2(0.879291,4.371008),
+    float2(1.430521,5.952801),
+    float2(1.263934,5.474768),
+    float2(1.510162,6.181335),
+    float2(1.176518,5.223920),
+    float2(1.006195,4.735168),
+    float2(1.227997,5.371643),
+    float2(0.888104,4.396299),
+    float2(0.851671,4.291751),
+    float2(1.500687,6.154144),
+    float2(1.638049,6.548315),
+    float2(1.274204,5.504238),
+    float2(1.378871,5.804587),
+    float2(1.770709,6.928992),
+    float2(0.865683,4.331959),
+    float2(1.376450,5.797638),
+    float2(1.019110,4.772229),
+    float2(1.597751,6.432677),
+    float2(0.997237,4.709463),
+    float2(0.765231,4.043707),
+    float2(1.878522,7.238367),
+    float2(1.651289,6.586308),
+    float2(0.950885,4.576453),
+    float2(1.588635,6.406519),
+    float2(1.163141,5.185535),
+    float2(1.283377,5.530560),
+    float2(1.595093,6.425049),
+    float2(1.612500,6.475000),
+    float2(1.009687,4.745189),
+    float2(0.786920,4.105945),
+    float2(1.824054,7.082068),
+    float2(1.633136,6.534216),
+    float2(1.358200,5.745270),
+    float2(1.196271,5.280603),
+    float2(1.139101,5.116550),
+    float2(0.950674,4.575848),
+    float2(0.951657,4.578668),
+    float2(1.793311,6.993848),
+    float2(0.774023,4.068935),
+    float2(1.792468,6.991431),
+    float2(1.712732,6.762622),
+    float2(1.442622,5.987523),
+    float2(1.672653,6.647614),
+    float2(0.822717,4.208667),
+    float2(1.018338,4.770013),
+    float2(0.951025,4.576855),
+    float2(1.506934,6.172070),
+    float2(1.052092,4.866873),
+    float2(1.662897,6.619617),
+    float2(1.710907,6.757385),
+    float2(1.033769,4.814293),
+    float2(1.302153,5.584439),
+    float2(0.978821,4.656616),
+    float2(0.960314,4.603510),
+    float2(0.772411,4.064310),
+    float2(1.867467,7.206644),
+    float2(1.124115,5.073547),
+    float2(1.726865,6.803179),
+    float2(1.600848,6.441565),
+    float2(0.764740,4.042297),
+    float2(1.492630,6.131026),
+    float2(1.433339,5.960886),
+    float2(1.800751,7.015198),
+    float2(1.134363,5.102954),
+    float2(0.815124,4.186876),
+    float2(0.831316,4.233340),
+    float2(1.183636,5.244348),
+    float2(1.602647,6.446726),
+    float2(0.811276,4.175836),
+    float2(1.489667,6.122522),
+    float2(1.226672,5.367841),
+    float2(0.917264,4.479974),
+    float2(1.361639,5.755139),
+    float2(1.144751,5.132764),
+    float2(1.355805,5.738396),
+    float2(1.517813,6.203290),
+    float2(0.763477,4.038672),
+    float2(0.901059,4.433472),
+    float2(1.819351,7.068573),
+    float2(1.813104,7.050647),
+    float2(1.607990,6.462059),
+    float2(0.814996,4.186511),
+    float2(1.323526,5.645770),
+    float2(0.829736,4.228809),
+    float2(1.465407,6.052908),
+    float2(1.851639,7.161224),
+    float2(1.238947,5.403064),
+    float2(0.991911,4.694180),
+    float2(1.401086,5.868335),
+    float2(0.813452,4.182080),
+    float2(1.765234,6.913281),
+    float2(1.833056,7.107899),
+    float2(1.079684,4.946051),
+    float2(1.568140,6.347705),
+    float2(1.364500,5.763347),
+    float2(0.909192,4.456812),
+    float2(1.698975,6.723145),
+    float2(0.949639,4.572878),
+    float2(0.933057,4.525293)
+};
+constant float4 ppWoodlandPose[18] = {
+    float4(101.877052,4.756955,12.284266,9.583862),
+    float4(90.042854,11.063293,45.632931,9.356262),
+    float4(64.515770,12.940939,68.883972,8.460693),
+    float4(40.465633,13.846530,94.757996,9.641357),
+    float4(5.616693,14.131296,102.894180,9.642822),
+    float4(-26.748396,13.616123,88.174942,8.155837),
+    float4(-54.901211,13.091536,73.186729,8.066833),
+    float4(-86.402954,12.137807,56.378067,9.659485),
+    float4(-99.985573,7.401245,23.312479,9.591003),
+    float4(-108.851921,4.200000,-13.125289,10.541870),
+    float4(-89.075081,4.200000,-45.142460,9.208313),
+    float4(-63.708023,4.200000,-68.021515,8.299561),
+    float4(-43.100254,4.200000,-100.927490,10.556152),
+    float4(-5.639970,4.200000,-103.320541,9.701050),
+    float4(27.489367,4.200000,-90.617531,8.503906),
+    float4(60.191448,4.200000,-80.238968,9.269007),
+    float4(92.816132,4.200000,-60.562695,10.703712),
+    float4(93.045937,4.200000,-21.694460,8.619308)
+};
+constant float2 ppWoodlandExtent[18] = {
+    float2(7.583862,9.583862),
+    float2(7.356262,9.356262),
+    float2(6.460693,8.460693),
+    float2(7.641357,9.641357),
+    float2(7.642822,9.642822),
+    float2(6.155837,8.155837),
+    float2(6.066833,8.066833),
+    float2(7.659485,9.659485),
+    float2(7.591003,9.591003),
+    float2(8.541870,10.541870),
+    float2(7.208313,9.208313),
+    float2(6.299561,8.299561),
+    float2(8.556152,10.556152),
+    float2(7.701050,9.701050),
+    float2(6.503906,8.503906),
+    float2(7.269007,9.269007),
+    float2(8.703712,10.703712),
+    float2(6.619308,8.619308)
+};
+
+static void ppTownLandscape(float3 ro,float3 rd,thread PPIntersection &h) {
+    if(h.distance<58.)return;
+    for(uint i=0;i<12u;++i) {
+        float4 data=ppHillPose[i];float2 extent=ppHillExtent[i];
+        float3 c=data.xyz,hillSize=float3(data.w,extent.x,extent.y);
+        ppEllipsoid(ro,rd,c,hillSize,1800,h);
+        // Shallow, irregular canopy volumes nest into the wooded low ridge.
+        // They have genuine depth but no row of oversized spherical treetops.
+        if(ppVisibleBounds(ro,rd,c+float3(-55,hillSize.y-12.,-55),
+                           c+float3(55,hillSize.y+3.5,55),h.distance)) {
+            for(uint tree=0;tree<9u;++tree) {
+                uint id=i*9u+tree;float4 crown=ppCrestPose[id];float2 size=ppCrestExtent[id];
+                ppEllipsoid(ro,rd,crown.xyz,float3(crown.w,size.x,size.y),1801,h);
+            }
+        }
+    }
+    for(uint i=0;i<18u;++i) {
+        float4 data=ppWoodlandPose[i];float2 size=ppWoodlandExtent[i];
+        ppEllipsoid(ro,rd,data.xyz,float3(data.w,size.x,size.y),1801,h);
+    }
+}
+
+static void ppRod(float3 ro,float3 rd,float3 a,float3 b,float radius,uint material,
+                   thread PPIntersection &h) {
+    float3 axis=b-a;float lengthBA=length(axis);axis/=lengthBA;
+    float3 o=ro-a;float oy=dot(o,axis),dy=dot(rd,axis);
+    float3 op=o-axis*oy,dp=rd-axis*dy;
+    float aa=dot(dp,dp),bb=dot(op,dp),cc=dot(op,op)-radius*radius;
+    float disc=bb*bb-aa*cc;
+    if(aa>.000001 && disc>0.) {
+        float t=(-bb-sqrt(disc))/aa,y=oy+t*dy;
+        if(t>.001 && t<h.distance && y>0. && y<lengthBA)
+            h={t,ro+rd*t,normalize(op+dp*t),material};
+    }
+    if(abs(dy)>.00001)for(int cap=0;cap<2;++cap) {
+        float y=cap==0?0.:lengthBA,t=(y-oy)/dy;
+        float3 radial=op+dp*t;
+        if(t>.001 && t<h.distance && dot(radial,radial)<radius*radius)
+            h={t,ro+rd*t,axis*(cap==0?-1.:1.),material};
+    }
+}
+
+static void ppTownGroundTrace(float3 ro,float3 rd,thread PPIntersection &h) {
+    const float edges[8]={8.,14.,24.,39.,62.,162.,360.,800.};
+    for(uint i=0;i<7u;++i) {
+        float z0=edges[i],z1=edges[i+1u];
+        float y0=ppTownGroundHeight(float2(0,z0)),y1=ppTownGroundHeight(float2(0,z1));
+        ppQuad(ro,rd,float3(-800,y0,z0),float3(800,y0,z0),float3(800,y1,z1),float3(-800,y1,z1),3,h);
+    }
+}
+
+static void ppTownFences(float3 ro,float3 rd,thread PPIntersection &h) {
+    const float2 posts[10]={float2(-7.8,-12.0),float2(-12.0,-12.0),float2(-16.2,-11.0),
+        float2(-22.0,-11.0),float2(-25.0,-6.0),float2(-24.1,6.0),float2(-24.2,12.0),
+        float2(-23.0,17.0),float2(-19.8,21.0),float2(-16.0,25.0)};
+    if(ppVisibleBounds(ro,rd,float3(-27.4,-.2,-12.5),float3(-7.1,6.,25.7),h.distance)) {
+        for(uint i=0;i<10u;++i) {
+            float2 p=posts[i];float y=ppTownGroundHeight(p);
+            ppBox(ro,rd,float3(p.x-.065,y-.10,p.y-.065),float3(p.x+.065,y+1.02,p.y+.065),6,h);
+            if(i<9u) {
+                float2 q=posts[i+1u];float y2=ppTownGroundHeight(q);
+                for(uint rail=0;rail<2u;++rail) {
+                    float lift=.37+float(rail)*.39;
+                    ppRod(ro,rd,float3(p.x,y+lift,p.y),float3(q.x,y2+lift+.025,q.y),.044,6,h);
+                }
+            }
+        }
+    }
+    // Low irregular garden hedges sit behind the fence rather than replacing
+    // the town with a tall wall of trees. Gaps retain the paths into crofts.
+    if(h.distance>9.)for(uint i=0;i<9u;++i) {
+        float2 p=posts[i]+float2(-.65,-.2);
+        float y=ppTownGroundHeight(p);
+        ppLeafCrown(ro,rd,float3(p.x,y+.40,p.y),float3(1.65,.73,1.05),1802,h);
+    }
+    // Short uphill croft boundaries are visible through the lane's openings.
+    // Their posts and planted banks follow the same grade as the cottages.
+    if(ppVisibleBounds(ro,rd,float3(-5.4,.2,13.1),float3(.2,4.2,22.6),h.distance)) {
+        const float2 garden[5]={float2(-1.8,14.2),float2(-1.5,16.6),float2(-1.0,19.2),
+            float2(-2.2,21.2),float2(-4.0,21.5)};
+        for(uint i=0;i<5u;++i) {
+            float2 p=garden[i];float y=ppTownGroundHeight(p);
+            ppBox(ro,rd,float3(p.x-.055,y-.08,p.y-.055),float3(p.x+.055,y+.87,p.y+.055),6,h);
+            if(i<4u) {
+                float2 q=garden[i+1u];float y2=ppTownGroundHeight(q);
+                for(uint rail=0;rail<2u;++rail) {
+                    float lift=.32+float(rail)*.34;
+                    ppRod(ro,rd,float3(p.x,y+lift,p.y),float3(q.x,y2+lift,q.y),.035,6,h);
+                }
+            }
+            ppLeafCrown(ro,rd,float3(p.x-.50,y+.27,p.y),float3(.72,.53,.92),1802,h);
+            ppRod(ro,rd,float3(p.x-.50,y+.02,p.y),float3(p.x-.47,y+.49,p.y+.05),.017,6,h);
+            ppRod(ro,rd,float3(p.x-.49,y+.25,p.y),float3(p.x-.79,y+.48,p.y-.28),.012,6,h);
+        }
+    }
+}
+
+static void ppBarrelShape(uint id,thread float3 &center,thread float &height,thread float &radius) {
+    if(id==0){center=float3(.67,.36,1.96);height=.66;radius=.265;}
+    else if(id==1){center=float3(1.23,.39,2.03);height=.72;radius=.285;}
+    else {center=float3(2.04,.33,2.08);height=.60;radius=.247;}
+}
+
+static void ppBarrel(float3 ro,float3 rd,uint id,thread PPIntersection &h) {
+    float3 center;float height,radius;ppBarrelShape(id,center,height,radius);
+    float3 base=center-float3(0,height*.5,0);
+    if(!ppBounds(ro,rd,base-float3(radius,0,radius),base+float3(radius,height,radius),h.distance))return;
+    float3 o=ro-base;
+    for(int section=0;section<4;++section) {
+        float y0=height*float(section)*.25,y1=height*float(section+1)*.25;
+        float r0=radius*(.80+.20*sin(float(section)*.785398));
+        float r1=radius*(.80+.20*sin(float(section+1)*.785398));
+        float k=(r1-r0)/(y1-y0),intercept=r0-k*y0;
+        float r=intercept+k*o.y;
+        float a=dot(rd.xz,rd.xz)-k*k*rd.y*rd.y;
+        float b=dot(o.xz,rd.xz)-r*k*rd.y;
+        float c=dot(o.xz,o.xz)-r*r,disc=b*b-a*c;
+        if(a>.000001 && disc>0.) {
+            float d=(-b-sqrt(disc))/a,y=o.y+d*rd.y;
+            if(d>.001 && d<h.distance && y>y0 && y<y1) {
+                float3 local=o+rd*d;
+                float slope=.20*radius*3.141593/height*cos(y/height*3.141593);
+                float3 n=normalize(float3(local.x,-(intercept+k*y)*slope,local.z));
+                h={d,ro+rd*d,n,80+id};
+            }
+        }
+    }
+    if(abs(rd.y)>.00001)for(int cap=0;cap<2;++cap) {
+        float y=cap==0?0.:height,d=(y-o.y)/rd.y;
+        float2 v=o.xz+rd.xz*d;
+        if(d>.001 && d<h.distance && dot(v,v)<radius*radius*.64)
+            h={d,ro+rd*d,float3(0,cap==0?-1.:1.,0),80+id};
+    }
+}
+
+static void ppHandcart(float3 ro,float3 rd,thread PPIntersection &h) {
+    if(!ppBounds(ro,rd,float3(-3.52,.015,-.78),float3(-1.64,1.16,1.94),h.distance))return;
+    // A real open plank bed, side rails, two spoked wheels and lowered shafts.
+    for(int board=0;board<5;++board) {
+        float z=.86+float(board)*.19;
+        ppBox(ro,rd,float3(-3.27,.63,z),float3(-1.86,.72,z+.165),6,h);
+    }
+    for(int side=0;side<2;++side) {
+        float x=side==0?-3.30:-1.88;
+        for(int rail=0;rail<3;++rail)
+            ppBox(ro,rd,float3(x-.035,.70+float(rail)*.135,.84),float3(x+.035,.80+float(rail)*.135,1.88),6,h);
+        ppRod(ro,rd,float3(x,.66,1.10),float3(x,.075,-.70),.035,6,h);
+        float wheelX=side==0?-3.41:-1.75;
+        float3 center=float3(wheelX,.435,1.31);
+        for(int spoke=0;spoke<8;++spoke) {
+            float angle=float(spoke)*.785398;
+            ppRod(ro,rd,center,center+float3(0,sin(angle),cos(angle))*.375,.021,6,h);
+        }
+        for(int rim=0;rim<12;++rim) {
+            float a=float(rim)*.523599,b=float(rim+1)*.523599;
+            ppRod(ro,rd,center+float3(0,sin(a),cos(a))*.386,
+                   center+float3(0,sin(b),cos(b))*.386,.032,6,h);
+        }
+        ppRod(ro,rd,center-float3(.085,0,0),center+float3(.085,0,0),.065,10,h);
+    }
+    ppRod(ro,rd,float3(-3.43,.435,1.31),float3(-1.73,.435,1.31),.045,10,h);
+    ppBox(ro,rd,float3(-3.31,.72,1.83),float3(-1.85,1.075,1.89),6,h);
+}
+
+// Short irregular rounded setts laid in loose courses. Crown height is used
+// for parallax, normals and drainage rather than painting flat polygon outlines.
+static float4 ppStreetCobbles(float2 world) {
+    float2 q=world*float2(4.45,5.65);
+    q.x+=sin(world.y*.73)*.15;
+    q+=float2(noise(world*3.1),noise(world*3.7+17.))*.10;
+    float2 cell=floor(q),f=fract(q),nearest=float2(0);
+    float first=99.,second=99.,id=0.;
+    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x) {
+        float2 o=float2(x,y),seed=hash22(cell+o);
+        float stagger=fmod(abs(cell.y+float(y)),2.)*.40;
+        float2 v=o+float2(stagger,0)+.27+seed*.46-f;
+        float d=dot(v,v);
+        if(d<first){second=first;first=d;nearest=v;id=seed.x;}else second=min(second,d);
+    }
+    float separation=second-first;
+    float rounded=length(nearest*float2(1.0,.92));
+    float body=(1.-smoothstep(.43,.61,rounded))*smoothstep(.002,.062,separation);
+    float crown=pow(max(0.,1.-rounded*rounded*3.0),.72)*body*(.026+id*.014);
+    return float4(body,crown,id,separation);
+}
+
+static PPIntersection ppTrace(float3 ro, float3 rd) {
+    PPIntersection h = {1000.0, float3(0), float3(0, 1, 0), 0};
+    if (rd.y < -0.0001) { float d=-ro.y/rd.y; h={d,ro+rd*d,float3(0,1,0),3}; }
+    ppTownGroundTrace(ro,rd,h);
+    if(ppBounds(ro,rd,float3(-5.6,0,-.3),float3(5.35,5.9,6.6),h.distance)) {
+        // A low, recessed undercroft supports a deeply jettied upper storey.
+        ppBox(ro,rd,float3(-3.9,0,3.24),float3(3.9,1.15,6.2),1,h);
+        ppBox(ro,rd,float3(-3.9,1.15,2.88),float3(3.9,2.79,6.2),1,h);
+        // Concave roof slopes and irregular eaves, with their own broad phase.
+        if(ppBounds(ro,rd,float3(-4.3,2.45,2.4),float3(4.3,5.3,6.6),h.distance)) {
+        for(int section=0;section<5;++section) {
+            float x0=-4.12+float(section)*1.648,x1=x0+1.648;
+            // The same curved roof quads occupy disjoint x sections. Keep a
+            // millimetre margin around every sagged front/back roof vertex.
+            if(!ppBounds(ro,rd,float3(x0-.001,2.449,2.639),float3(x1+.001,5.301,6.471),h.distance))continue;
+            float sag0=.12*cos(x0*.72)+.045*sin(x0*2.3),sag1=.12*cos(x1*.72)+.045*sin(x1*2.3);
+            for(int slope=0;slope<3;++slope) {
+                float v0=float(slope)/3.,v1=float(slope+1)/3.;
+                float y00=2.79-sag0+2.28*pow(v0,1.37),y01=2.79-sag1+2.28*pow(v0,1.37);
+                float y10=2.79-sag0+2.28*pow(v1,1.37),y11=2.79-sag1+2.28*pow(v1,1.37);
+                ppQuad(ro,rd,float3(x0,y00,mix(2.64,4.70,v0)),float3(x1,y01,mix(2.64,4.70,v0)),
+                       float3(x1,y11,mix(2.64,4.70,v1)),float3(x0,y10,mix(2.64,4.70,v1)),2,h);
+            }
+            ppQuad(ro,rd,float3(x0,5.07-sag0,4.70),float3(x1,5.07-sag1,4.70),
+                   float3(x1,2.78,6.47),float3(x0,2.78,6.47),2,h);
+        }
+        }
+        ppTriangle(ro,rd,float3(3.9,2.75,2.88),float3(3.9,2.75,6.2),float3(3.9,5.0,4.70),1,h);
+        ppBox(ro,rd,float3(-2.92,1.15,2.42),float3(-1.14,3.04,3.27),1,h);
+        ppBox(ro,rd,float3(.40,1.15,2.34),float3(2.18,3.00,3.25),1,h);
+        ppGable(ro,rd,-2.03,1.00,2.95,4.96,2.41,4.70,h);
+        ppGable(ro,rd,1.29,.89,2.96,5.12,2.33,4.70,h);
+        // One side returns toward us, enclosing the wet courtyard.
+        ppBox(ro,rd,float3(-5.22,0,-.05),float3(-3.62,2.75,5.60),1,h);
+        ppQuad(ro,rd,float3(-5.38,2.75,-.24),float3(-4.42,4.24,-.24),float3(-4.42,4.30,5.80),float3(-5.38,2.75,5.80),2,h);
+        ppQuad(ro,rd,float3(-4.42,4.24,-.24),float3(-3.44,2.75,-.24),float3(-3.44,2.75,5.80),float3(-4.42,4.30,5.80),2,h);
+        ppTriangle(ro,rd,float3(-5.22,2.75,-.05),float3(-3.62,2.75,-.05),float3(-4.42,4.20,-.05),1,h);
+        // Massive battered chimney runs from the plinth to above the ridge.
+        ppBox(ro,rd,float3(2.72,0,2.38),float3(3.43,2.90,3.26),4,h);
+        ppBox(ro,rd,float3(2.79,2.85,2.48),float3(3.39,4.38,3.19),4,h);
+        ppBox(ro,rd,float3(2.87,4.35,2.55),float3(3.36,5.54,3.15),4,h);
+        ppBox(ro,rd,float3(2.80,5.48,2.48),float3(3.43,5.64,3.22),4,h);
+        ppBox(ro,rd,float3(-3.29,4.38,4.52),float3(-2.85,5.63,5.04),4,h);
+        ppBox(ro,rd,float3(-3.36,5.58,4.46),float3(-2.78,5.75,5.10),4,h);
+        ppBox(ro,rd,float3(3.89,0,3.50),float3(5.12,1.94,6.20),1,h);
+        ppQuad(ro,rd,float3(3.81,2.04,3.24),float3(5.34,2.04,3.24),float3(5.23,2.85,5.10),float3(3.81,2.85,5.10),2,h);
+        // Deep window jambs, sill ledges and oak mullions cast their own shadows.
+        ppWindowGeometry(ro,rd,float2(-2.03,2.26),float2(.84,.91),2.40,h);
+        ppWindowGeometry(ro,rd,float2(1.29,2.27),float2(.77,1.01),2.32,h);
+        ppWindowGeometry(ro,rd,float2(-3.28,2.03),float2(.38,.69),2.87,h);
+        ppWindowGeometry(ro,rd,float2(-.67,2.01),float2(.41,.70),2.87,h);
+        ppWindowGeometry(ro,rd,float2(.08,2.01),float2(.35,.70),2.87,h);
+        ppWindowGeometry(ro,rd,float2(-2.03,3.61),float2(.23,.42),2.40,h);
+        ppWindowGeometry(ro,rd,float2(1.29,3.71),float2(.23,.43),2.32,h);
+        ppWindowGeometry(ro,rd,float2(-2.55,.63),float2(.42,.56),3.23,h);
+        ppWindowGeometry(ro,rd,float2(1.47,.63),float2(.48,.57),3.23,h);
+        ppBox(ro,rd,float3(-3.01,1.12,2.30),float3(-1.05,1.27,3.25),6,h);
+        ppBox(ro,rd,float3(.30,1.12,2.22),float3(2.29,1.27,3.25),6,h);
+        for(int post=0;post<6;++post) {
+            float x=-3.41+float(post)*1.27;
+            // Include the wide stone foot and the corbels reaching forward
+            // to z2.38; the original boxes/quads retain their original order.
+            if(!ppBounds(ro,rd,float3(x-.116,-.001,2.379),float3(x+.116,1.201,3.001),h.distance))continue;
+            ppBox(ro,rd,float3(x-.07,.07,2.79),float3(x+.07,1.18,2.95),6,h);
+            ppBox(ro,rd,float3(x-.115,0,2.74),float3(x+.115,.17,3.00),4,h);
+            // Short splayed corbels create the heavy, sheltered undercroft.
+            ppQuad(ro,rd,float3(x-.07,.70,2.78),float3(x-.07,1.16,2.38),float3(x-.07,1.20,2.95),float3(x-.07,.82,2.95),6,h);
+            ppQuad(ro,rd,float3(x+.07,.70,2.78),float3(x+.07,1.16,2.38),float3(x+.07,1.20,2.95),float3(x+.07,.82,2.95),6,h);
+        }
+        ppBox(ro,rd,float3(-1.22,0,2.60),float3(.30,.12,3.30),4,h);
+        ppBox(ro,rd,float3(-1.34,0,2.34),float3(.42,.06,2.72),4,h);
+        ppBox(ro,rd,float3(-5.24,0,-.20),float3(-4.76,.53,4.80),4,h);
+        // Open arch: the ground continues inward beneath a dark vault.
+        if(h.material==1 && h.normal.z<-.5 && h.point.y<1.54) {
+            float2 a=float2(h.point.x+.47,h.point.y);
+            float ar=length(float2(a.x,max(a.y-.69,0.)));
+            if(ar<.62) {
+                float d=(5.67-ro.z)/rd.z;
+                float3 back=ro+rd*d;
+                if(back.y<.025 && rd.y<0.) { d=-ro.y/rd.y;h={d,ro+rd*d,float3(0,1,0),3}; }
+                else h={d,back,float3(0,0,-1),7};
+            }
+        }
+        // The complete bracket, lantern and forged hook share this envelope.
+        // Rod endpoint bounds include their full .024m radius and a margin.
+        if(ppBounds(ro,rd,float3(2.359,3.039,.999),float3(2.941,3.665,2.761),h.distance)) {
+        ppBox(ro,rd,float3(2.44,3.24,1.48),float3(2.54,3.34,2.76),10,h);
+        ppBox(ro,rd,float3(2.36,3.11,2.63),float3(2.62,3.48,2.76),10,h);
+        ppQuad(ro,rd,float3(2.45,3.04,2.65),float3(2.45,3.25,1.60),
+               float3(2.45,3.29,1.64),float3(2.45,3.13,2.65),10,h);
+        ppBox(ro,rd,float3(2.76,3.18,1.00),float3(2.94,3.51,1.18),11,h);
+        // A forged hook shares the sign beam and actually carries its lamp.
+        ppRod(ro,rd,float3(2.49,3.31,1.57),float3(2.72,3.61,1.45),.024,10,h);
+        ppRod(ro,rd,float3(2.72,3.61,1.45),float3(2.85,3.64,1.16),.024,10,h);
+        ppRod(ro,rd,float3(2.85,3.64,1.16),float3(2.85,3.49,1.09),.024,10,h);
+        }
+        ppBox(ro,rd,float3(-.99,1.31,2.83),float3(-.76,1.74,3.05),5,h);
+        ppBox(ro,rd,float3(2.43,1.34,2.83),float3(2.65,1.76,3.05),5,h);
+    }
+    for(uint building=0;building<14;++building)ppStreetHouse(ro,rd,building,h);
+    ppTownTrace(ro,rd,h);
+    ppTownFences(ro,rd,h);
+    // Stone retaining walls and raised aprons separate the climbing lane.
+    for(int section=0;section<4;++section) {
+        float z=6.8+float(section)*2.0,base=max(0.,(z-8.)*.13);
+        ppBox(ro,rd,float3(5.12,base,z),float3(5.44,base+.57,z+2.08),4,h);
+        ppBox(ro,rd,float3(6.52,base,z),float3(6.77,base+.13,z+2.08),4,h);
+    }
+    ppBox(ro,rd,float3(6.44,0,1.55),float3(6.78,.105,7.30),4,h);
+    ppBox(ro,rd,float3(-14.15,0,-2.80),float3(-13.77,.43,7.50),4,h);
+    ppBox(ro,rd,float3(15.33,0,.12),float3(15.67,.48,9.94),4,h);
+    ppHandcart(ro,rd,h);
+    for(uint barrel=0;barrel<3;++barrel)ppBarrel(ro,rd,barrel,h);
+    // Worn short steps at the raised left frontage, grounded into its apron.
+    for(int step=0;step<4;++step) {
+        float z=2.05+float(step)*.27;
+        ppBox(ro,rd,float3(-6.66,0,z),float3(-5.47,.075+float(step)*.074,z+.29),4,h);
+    }
+    for(uint lamp=0;lamp<3;++lamp) {
+        float3 c=ppStreetLamp(lamp);
+        ppBox(ro,rd,c-float3(.095,.19,.10),c+float3(.095,.19,.10),110+lamp,h);
+        ppBox(ro,rd,c-float3(.12,.22,.12),c+float3(.12,-.17,.12),10,h);
+        ppBox(ro,rd,c+float3(-.13,.18,-.13),c+float3(.13,.23,.13),10,h);
+        if(lamp==2) {
+            ppBox(ro,rd,float3(6.70,2.36,8.20),float3(6.75,2.59,8.36),10,h);
+            ppRod(ro,rd,float3(6.73,2.48,8.28),float3(6.50,2.67,8.28),.020,10,h);
+            ppRod(ro,rd,float3(6.50,2.67,8.28),float3(6.50,2.51,8.28),.020,10,h);
+        }
+    }
+    ppTownLandscape(ro,rd,h);
+    return h;
+}
+
+static float3 ppWindow(float2 p, float2 center, float2 size, float seed, float t) {
+    float2 q=(p-center)/size, a=abs(q);
+    float edge=max(a.x,a.y);
+    if(edge>.65) return float3(0);
+    float3 glow=float3(.65,.37,.11)*exp(-max(edge-.44,0.)*24.)*.015;
+    if(edge>.48)return glow;
+    float2 panes=(q+.5)*float2(4,3);
+    float2 f=fract(panes);
+    float pane=smoothstep(.018,.046,min(f.x,1.-f.x))*smoothstep(.013,.04,min(f.y,1.-f.y));
+    float glazing=hash21(floor(panes)+center*21.7);
+    float diagonal=smoothstep(.012,.034,abs(fract((q.x+q.y)*5.)-.5))
+                  *smoothstep(.012,.034,abs(fract((q.x-q.y)*5.)-.5));
+    float curtain=1.-smoothstep(.21,.47,a.x)*(.15+.5*seed);
+    float room=seed<.25?.065:mix(.33,1.0,seed);
+    float candle=.97+.017*sin(t*4.7+seed*62.)+.008*sin(t*8.3+glazing*4.);
+    float3 tint=mix(float3(.82,.47,.13),float3(.78,.64,.27),seed);
+    float interior=.28+.62*glazing;
+    interior*=.78+.22*noise(p*float2(13.,7.)+seed);
+    return glow+tint*room*interior*pane*mix(.30,1.,diagonal)*curtain*candle;
+}
+
+static float3 ppWindowLight(float2 p,float t) {
+    float3 c=float3(0);
+    c+=ppWindow(p,float2(-3.28,2.03),float2(.38,.69),.35,t);
+    c+=ppWindow(p,float2(-2.03,2.26),float2(.84,.91),.91,t);
+    c+=ppWindow(p,float2(-.67,2.01),float2(.41,.70),.11,t);
+    c+=ppWindow(p,float2(.08,2.01),float2(.35,.70),.53,t);
+    c+=ppWindow(p,float2(1.29,2.27),float2(.77,1.01),.75,t);
+    c+=ppWindow(p,float2(-2.03,3.61),float2(.23,.42),.27,t);
+    c+=ppWindow(p,float2(1.29,3.71),float2(.23,.43),.17,t);
+    c+=ppWindow(p,float2(-2.55,.63),float2(.42,.56),.61,t);
+    c+=ppWindow(p,float2(1.47,.63),float2(.48,.57),.86,t);
+    return c;
+}
+
+static float3 ppStreetWindowLight(float3 p,float3 n,uint id,float t) {
+    float3 lo,hi;float ridge;bool alongZ;ppStreetBuilding(id,lo,hi,ridge,alongZ);
+    float3 c=float3(0);float y=lo.y+(hi.y-lo.y)*.68;
+    float seed=hash11(float(id)+13.3);
+    if(n.z<-.5) {
+        c+=ppWindow(p.xy,float2(mix(lo.x,hi.x,.27),y),float2(.48,.76),.28+seed*.63,t);
+        c+=ppWindow(p.xy,float2(mix(lo.x,hi.x,.73),y+.035),float2(.43,.73),.12+seed*.53,t);
+        if(alongZ)c+=ppWindow(p.xy,float2(mix(lo.x,hi.x,.47),hi.y+.36),float2(.25,.37),seed*.8,t);
+    } else if(n.x<-.5) {
+        c+=ppWindow(p.zy,float2(mix(lo.z,hi.z,.29),y),float2(.47,.74),.37+seed*.4,t);
+        c+=ppWindow(p.zy,float2(mix(lo.z,hi.z,.72),y),float2(.47,.74),.18+seed*.44,t);
+    }
+    return c*.69;
+}
+
+// Project reflected rays onto the actual recessed window planes. A single
+// facade plane would make the bay-window reflections slide during the dolly.
+static float3 ppReflectedWindows(float3 world,float3 ray,float t,float grain) {
+    float3 light=float3(0);
+    // The facade glass emits southward. Reject rear approaches rather than
+    // showing ghost windows through the opaque inn on the lane-return view.
+    if(ray.z>.001)for(uint group=0;group<4;++group) {
+        float z=group==0?2.40:(group==1?2.32:(group==2?2.87:3.23));
+        float d=(z-world.z)/ray.z;
+        if(d<=0.)continue;
+        float2 p=(world+ray*d).xy;
+        p.x+=(grain-.5)*.08;
+        if(group==0) {
+            light+=ppWindow(p,float2(-2.03,2.26),float2(.84,.91),.91,t);
+            light+=ppWindow(p,float2(-2.03,3.61),float2(.23,.42),.27,t);
+        } else if(group==1) {
+            light+=ppWindow(p,float2(1.29,2.27),float2(.77,1.01),.75,t);
+            light+=ppWindow(p,float2(1.29,3.71),float2(.23,.43),.17,t);
+        } else if(group==2) {
+            light+=ppWindow(p,float2(-3.28,2.03),float2(.38,.69),.35,t);
+            light+=ppWindow(p,float2(-.67,2.01),float2(.41,.70),.11,t);
+            light+=ppWindow(p,float2(.08,2.01),float2(.35,.70),.53,t);
+        } else {
+            light+=ppWindow(p,float2(-2.55,.63),float2(.42,.56),.61,t);
+            light+=ppWindow(p,float2(1.47,.63),float2(.48,.57),.86,t);
+        }
+    }
+    // The lane-facing glass participates when the camera passes the cottages.
+    if(ray.x>.001)for(uint house=0;house<3;++house) {
+        float3 lo,hi;float ridge;bool alongZ;ppStreetBuilding(house,lo,hi,ridge,alongZ);
+        float d=(lo.x-.012-world.x)/ray.x;
+        if(d>0.)light+=ppStreetWindowLight(world+ray*d,float3(-1,0,0),house,t);
+    }
+    return light;
+}
+
+// Derivative-based relief responds to the actual lamps and view direction.
+static float3 ppReliefNormal(float3 n,float3 p,float height) {
+    float3 px=dfdx(p),py=dfdy(p),r1=cross(py,n),r2=cross(n,px);
+    float det=dot(px,r1);
+    float3 gradient=(dfdx(height)*r1+dfdy(height)*r2)/max(abs(det),.000000001)*sign(det);
+    float amount=length(gradient);
+    gradient*=min(1.,.78/max(amount,.0001));
+    return normalize(n-gradient);
+}
+
+static float4 ppWood(float2 uv) {
+    float warp=uv.x+sin(uv.y*2.7+uv.x*19.)*.004+noise(uv*float2(7,1.2))*.023;
+    float fiber=noise(float2(warp*214.,uv.y*3.2));
+    float fine=noise(float2(warp*572.,uv.y*8.1));
+    float split=pow(1.-abs(sin(warp*207.+noise(float2(warp*23.,uv.y*.47))*2.4)),23.);
+    split*=smoothstep(.25,.65,noise(float2(warp*93.,uv.y*1.7)));
+    float ring=sin(warp*151.+sin(uv.y*1.6)*1.7);
+    float worn=smoothstep(.52,.84,noise(uv*float2(27.,4.)));
+    float3 color=mix(float3(.045,.035,.023),float3(.14,.12,.085),fiber*.57+worn*.35);
+    color*=.70+.30*fine;color*=1.-split*.8;
+    float height=(fiber-.5)*.0035+(fine-.5)*.001-split*.006+ring*.0006;
+    return float4(color,height);
+}
+
+static float4 ppRubble(float2 uv) {
+    float2 q=uv*float2(3.7,5.7);
+    q+=float2(noise(q*.68+41.),noise(q*.74+13.))*.43;
+    float2 cell=floor(q),f=fract(q),nearest=float2(0);
+    float first=99.,second=99.,id=0.;
+    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x) {
+        float2 o=float2(x,y),r=hash22(cell+o);
+        float2 v=o+.12+r*.76-f;
+        float d=dot(v,v)*(.80+r.x*.35);
+        if(d<first){second=first;first=d;nearest=v;id=r.x;}else second=min(second,d);
+    }
+    float chip=noise(uv*74.+id*27.);
+    float edge=second-first+(chip-.5)*.025;
+    float stone=smoothstep(.018,.12,edge);
+    float crown=smoothstep(.010,.12,edge);
+    float rock=noise(uv*float2(41,53)+id*19.);
+    float pits=pow(smoothstep(.4,.9,noise(uv*143.)),4.);
+    float3 color=mix(float3(.095,.087,.071),float3(.30,.30,.26),id);
+    color*=.64+rock*.51;
+    color=mix(float3(.031,.032,.027),color,stone);
+    float lichen=smoothstep(.64,.82,noise(uv*11.3+id))*smoothstep(.4,.7,rock);
+    color=mix(color,float3(.10,.12,.066),lichen*.45);
+    float height=crown*(.017+id*.009)+(rock-.5)*.0032-pits*.002;
+    return float4(color,height);
+}
+
+static float3 ppPhotographicMaterial(texture2d<float> atlas,sampler materialSampler,uint material,
+                                      float2 uv,float2 uvDX,float2 uvDY) {
+    float2 repeat=1.-abs(1.-fract(uv*.5)*2.);
+    float2 quadrant=float2(float(material&1),float(material>>1));
+    float2 sampleUV=quadrant*.5+.0175+repeat*.465;
+    float footprint=max(length(uvDX),length(uvDY));
+    float limit=min(1.,.026/max(footprint,.000001));
+    return atlas.sample(materialSampler,sampleUV,gradient2d(uvDX*.465*limit,uvDY*.465*limit)).rgb;
+}
+
+static float3 ppArchitecture(PPIntersection h,float3 rd,float t,
+                             texture2d<float> ponyMaterials,sampler materialSampler) {
+    uint originalMaterial=h.material,material=originalMaterial;
+    uint streetID=0;
+    if(material>=60 && material<80){streetID=material-60;material=2;}
+    else if(material>=40 && material<60){streetID=material-40;material=40;}
+    else if(material>=20 && material<40){streetID=material-20;material=20;}
+    else if(material>=90 && material<110){streetID=material-90;material=90;}
+    float3 p=h.point,baseNormal=h.normal;
+    bool side=abs(baseNormal.x)>.5;
+    float2 wall=side?float2(p.z,p.y):p.xy;
+    wall+=float2(sin(wall.y*2.7+wall.x)*.012,sin(wall.x*2.2)*.014);
+    float2 wallDX=dfdx(wall),wallDY=dfdy(wall);
+    float2 roofUV=abs(baseNormal.z)>abs(baseNormal.x)?float2(p.x,p.y*1.19):float2(p.z,p.y*1.19);
+    float2 roofDX=dfdx(roofUV),roofDY=dfdy(roofUV);
+    float2 solidWoodUV=abs(baseNormal.y)>.5?p.xz:(abs(baseNormal.x)>.5?p.zy:p.xy);
+    float2 solidWoodDX=dfdx(solidWoodUV),solidWoodDY=dfdy(solidWoodUV);
+    float3 albedo=float3(.32,.30,.245),emission=float3(0);
+    float height=0.,rough=.85,occlusion=1.;
+    uint photograph=2;
+    float2 photographUV=wall*.78,photographDX=wallDX*.78,photographDY=wallDY*.78;
+    float photoWeight=0.,photoScale=.68,photoRelief=.0025;
+    if(material>=80 && material<83) {
+        float3 center;float barrelHeight,radius;ppBarrelShape(material-80,center,barrelHeight,radius);
+        float3 local=p-center;
+        float angle=atan2(local.z,local.x);
+        float2 woodUV=float2(angle*radius,local.y);
+        float4 oak=ppWood(woodUV);
+        float stave=1.-smoothstep(.008,.039,abs(fract(angle*2.387324)-.5));
+        albedo=oak.rgb*(1.-stave*.56);height=oak.a-stave*.003;
+        photograph=0;photoWeight=.77;photoScale=.76;
+        photographUV=woodUV*float2(3.3,1.15);
+        photographDX=wallDX*float2(3.3,1.15);photographDY=wallDY*float2(3.3,1.15);
+        float hoop=min(abs(local.y-barrelHeight*.34),abs(local.y+barrelHeight*.34));
+        float iron=1.-smoothstep(.014,.025,hoop);
+        albedo=mix(albedo,float3(.025,.027,.023),iron);photoWeight*=1.-iron;
+        rough=mix(.69,.38,iron);
+        if(abs(baseNormal.y)>.6){photographUV=local.xz*2.7;photoScale=.55;}
+    } else if(material==20) {
+        float3 lo,hi;float ridge;bool alongZ;ppStreetBuilding(streetID,lo,hi,ridge,alongZ);
+        float seed=hash11(float(streetID)+51.8);
+        float2 local=wall-float2(side?lo.z:lo.x,lo.y);
+        float spacing=.72+seed*.23;
+        float v=abs(fract((local.x+.03)/spacing)-.5)*spacing;
+        float horizontal=min(abs(p.y-(lo.y+1.34)),abs(p.y-hi.y));
+        float beam=min(v,horizontal);
+        float diagonal=abs(fract((local.x+local.y*.72)/1.6)-.5)*.7;
+        if(local.y<1.29)beam=min(beam,diagonal);
+        float timber=1.-smoothstep(.045,.069,beam);
+        albedo=mix(float3(.30,.29,.235),float3(.23,.245,.218),seed);
+        albedo*=.67+noise(wall*9.+seed)*.29;
+        float2 woodUV=v<horizontal?wall:wall.yx;
+        float4 oak=ppWood(woodUV);
+        albedo=mix(albedo,oak.rgb,timber);height=mix((noise(wall*59.)-.5)*.0015,.024+oak.a,timber);
+        photograph=timber>.5?0:2;photoWeight=.74;photoScale=timber>.5?.65:.61;
+        photographUV=timber>.5?woodUV*float2(3.3,1.15):wall*.78;
+        photographDX=timber>.5?(v<horizontal?wallDX:wallDX.yx)*float2(3.3,1.15):wallDX*.78;
+        photographDY=timber>.5?(v<horizontal?wallDY:wallDY.yx)*float2(3.3,1.15):wallDY*.78;
+        occlusion=.61+.39*smoothstep(.055,.15,beam);
+        occlusion*=.54+.46*smoothstep(0.,.30,hi.y-p.y);
+    } else if(material==40) {
+        albedo=float3(.009,.012,.010);rough=.21;
+        emission=ppStreetWindowLight(p,baseNormal,streetID,t);
+    } else if(material==90) {
+        float4 oak=ppWood(wall);albedo=oak.rgb*.57;height=oak.a;rough=.72;
+        photograph=0;photoWeight=.73;photoScale=.39;
+        photographUV=wall*float2(3.3,1.15);photographDX=wallDX*float2(3.3,1.15);photographDY=wallDY*float2(3.3,1.15);
+        float plank=1.-smoothstep(.005,.018,abs(fract(wall.x*8.7)-.5));
+        albedo*=1.-plank*.66;occlusion=.64;
+    } else if(material>=110 && material<113) {
+        float3 c=ppStreetLamp(material-110);
+        float2 q=(p.xy-c.xy)/float2(.19,.38)+.5;
+        float cage=step(.13,q.x)*step(q.x,.87)*step(.12,q.y)*step(q.y,.88)
+                  *smoothstep(.028,.065,abs(q.x-.5));
+        albedo=float3(.016,.018,.014);emission=float3(1.15,.72,.23)*cage;
+    } else if(material==1 || material==4) {
+        bool masonry=p.y<.28 || material==4;
+        if(masonry) {
+            float4 stone=ppRubble(wall);albedo=stone.rgb;height=stone.a;
+            occlusion=.53+.47*smoothstep(.004,.035,height);
+            rough=.69;
+            photograph=1;photographUV=wall*1.1;photographDX=wallDX*1.1;photographDY=wallDY*1.1;
+            photoWeight=.74*smoothstep(.002,.017,height);photoScale=.88;photoRelief=.004;
+        } else {
+            float lime=noise(wall*23.)*.6+noise(wall*78.)*.4;
+            float stains=fbm(wall*float2(2.7,1.9));
+            float damp=noise(wall*float2(29.,.65));
+            albedo*=.61+stains*.55;albedo*=.70+.30*damp;
+            height=(lime-.5)*.0016;
+            float2 warped=wall+float2(sin(wall.y*2.1+wall.x*3.)*.018,noise(wall*2.)*.025);
+            float vertical=abs(fract((warped.x+.11)/.77)-.5)*.77;
+            float horizontal=min(abs(warped.y-1.18),abs(warped.y-2.79));
+            float beam=min(vertical,horizontal);
+            float2 woodUV=vertical<horizontal?warped:warped.yx;
+            float2 woodDX=vertical<horizontal?wallDX:wallDX.yx;
+            float2 woodDY=vertical<horizontal?wallDY:wallDY.yx;
+            float2 brace=float2(fract((warped.x+.52)/1.54)*1.54,warped.y);
+            float diag=ppSegment(brace,float2(.08,1.28),float2(.68,1.82));
+            if(diag<beam){beam=diag;woodUV=float2((brace.x-brace.y)*.707,(brace.x+brace.y)*.707);
+                woodDX=float2(wallDX.x-wallDX.y,wallDX.x+wallDX.y)*.707;
+                woodDY=float2(wallDY.x-wallDY.y,wallDY.x+wallDY.y)*.707;}
+            diag=ppSegment(brace,float2(1.45,1.28),float2(.84,1.82));
+            if(diag<beam){beam=diag;woodUV=float2((brace.x+brace.y)*.707,(brace.x-brace.y)*.707);
+                woodDX=float2(wallDX.x+wallDX.y,wallDX.x-wallDX.y)*.707;
+                woodDY=float2(wallDY.x+wallDY.y,wallDY.x-wallDY.y)*.707;}
+            if(p.y>2.75) {
+                float dx=min(abs(wall.x+2.03),abs(wall.x-1.29));
+                float edge=abs(p.y-(5.16-2.15*pow(dx/.89,.72)))*.37;
+                if(edge<beam){beam=edge;woodUV=float2(edge,wall.y+wall.x*.7);}
+                if(dx<beam){beam=dx;woodUV=wall;}
+            }
+            float timber=1.-smoothstep(.043,.066,beam);
+            float4 wood=ppWood(woodUV);
+            albedo=mix(albedo,wood.rgb,timber);height=mix(height,.025+wood.a,timber);
+            photoWeight=.72;
+            if(timber>.5) {
+                photograph=0;photographUV=woodUV*float2(3.3,1.15);
+                photographDX=woodDX*float2(3.3,1.15);photographDY=woodDY*float2(3.3,1.15);
+                photoScale=.69;photoRelief=.003;
+            }
+            occlusion*=.63+.37*smoothstep(.048,.115,beam);
+            // The overhang is genuinely dark; it is lit only near a practical.
+            occlusion*=p.y<1.15?.28:1.;
+            occlusion*=.62+.38*smoothstep(0.,.36,2.84-p.y);
+        }
+        if(material==1 && side && p.x< -3.5) {
+            for(int window=0;window<3;++window) {
+                float z=.60+float(window)*1.68;
+                emission+=ppWindow(float2(p.z,p.y),float2(z,1.94),float2(.49,.74),.53+float(window)*.17,t);
+            }
+        }
+        if(material==1 && baseNormal.z<-.5) {
+            // Light is confined to the recessed glass; a few side panes remain.
+            float2 arch=float2(p.x+.47,p.y);
+            float ar=length(float2(arch.x,max(arch.y-.69,0.)));
+            if(ar<.79 && arch.y<1.55) {
+                float theta=atan2(arch.x,max(arch.y-.69,.002));
+                float joints=smoothstep(.02,.07,abs(fract(theta*4.5)-.5));
+                albedo=float3(.25,.245,.20)*joints*(.6+noise(wall*51.)*.4);
+                height=.015+joints*.018;
+                occlusion*=smoothstep(.60,.78,ar);
+            }
+        }
+    } else if(material==2) {
+        float2 uv=roofUV;
+        uv+=float2(noise(uv*4.),noise(uv*8.+4.3))*.038;
+        float row=floor(uv.y*8.2),rnd=hash11(row+4.1);
+        float2 tile=float2(uv.x*(5.1+rnd*.5)+row*.5,uv.y*8.2);
+        float2 f=fract(tile);float id=hash21(floor(tile));
+        float chip=(noise(uv*95.)-.5)*.07;
+        float edge=min(f.x,1.-f.x);
+        float slate=smoothstep(.012,.065,edge)*smoothstep(.025,.11,f.y+chip);
+        float face=noise(uv*77.)*.45+noise(uv*25.+id)*.55;
+        albedo=mix(float3(.026,.032,.034),mix(float3(.085,.10,.104),float3(.19,.20,.178),id)*(.64+face*.42),slate);
+        height=slate*(.016+(.95-f.y)*.018)+(face-.5)*.004;
+        rough=.34+id*.21;occlusion=.53+.47*slate;
+        photograph=3;photographUV=roofUV*1.30;photographDX=roofDX*1.30;photographDY=roofDY*1.30;
+        photoWeight=.76*slate;photoScale=.65;photoRelief=.003;
+    } else if(material==6) {
+        float4 wood=ppWood(solidWoodUV);albedo=wood.rgb;height=wood.a;rough=.60;
+        photograph=0;photographUV=solidWoodUV*float2(3.3,1.15);
+        photographDX=solidWoodDX*float2(3.3,1.15);photographDY=solidWoodDY*float2(3.3,1.15);
+        photoWeight=.82;photoScale=.69;photoRelief=.003;
+    } else if(material==9) {
+        albedo=float3(.008,.012,.011);rough=.20;
+        if(baseNormal.z<-.5)emission=ppWindowLight(p.xy,t);
+    } else if(material==5) {
+        float3 low=p.x<0.?float3(-.99,1.31,2.83):float3(2.43,1.34,2.83);
+        float2 f=(p.xy-low.xy)/float2(.23,.43);
+        float cage=step(.13,f.x)*step(f.x,.87)*step(.13,f.y)*step(f.y,.87)*smoothstep(.023,.06,abs(f.x-.5));
+        albedo=float3(.025,.023,.015);emission=float3(2.4,1.43,.39)*cage*(.98+.02*sin(t*5.7));
+    } else if(material==10) {
+        albedo=float3(.021,.023,.021);rough=.47;
+    } else if(material==11) {
+        float2 f=(p.xy-float2(2.76,3.18))/float2(.18,.33);
+        float cage=step(.15,f.x)*step(f.x,.85)*step(.13,f.y)*step(f.y,.87)
+                  *smoothstep(.04,.09,abs(f.x-.5));
+        albedo=float3(.021,.019,.011);emission=float3(1.1,.68,.19)*cage;
+    } else if(material==7) {
+        float door=step(abs(p.x+.37),.31)*step(p.y,1.01);
+        albedo=float3(.018,.015,.009);emission=float3(.052,.030,.007)*(door*.8+.15);
+    } else {
+        albedo=float3(.035,.042,.041);emission=ppWindow(p.xy,float2(8.,2.15),float2(.35,.59),.27,t)*.35;
+    }
+    if(photoWeight>0.) {
+        float3 micro=ppPhotographicMaterial(ponyMaterials,materialSampler,photograph,photographUV,photographDX,photographDY);
+        albedo=mix(albedo,micro*photoScale,photoWeight);
+        height+=(dot(micro,float3(.2126,.7152,.0722))-.25)*photoRelief*photoWeight;
+    }
+    float3 n=ppReliefNormal(baseNormal,p,height);
+    float3 moon=normalize(float3(-.61,.76,-.23));
+    float moonVisibility=material==2?1.:mix(.20,.65,max(baseNormal.y,0.));
+    float diffuse=max(dot(n,moon),0.)*moonVisibility;
+    float3 ambient=float3(.020,.029,.038)*occlusion*(.43+.57*max(n.y,0.));
+    float3 color=albedo*(ambient+float3(.085,.116,.145)*diffuse);
+    float3 signLamp=float3(2.85,3.34,1.00)-p;
+    float c=max(dot(n,normalize(signLamp)),0.)/(.32+dot(signLamp,signLamp));
+    color+=albedo*float3(.95,.68,.27)*c*.96;
+    for(uint lamp=0;lamp<3;++lamp) {
+        float3 v=ppStreetLamp(lamp)-p;
+        float light=max(dot(n,normalize(v)),0.)/(.42+dot(v,v));
+        color+=albedo*float3(1.35,.84,.28)*light*.74;
+    }
+    float3 lampA=float3(-.87,1.54,2.71)-p,lampB=float3(2.54,1.56,2.71)-p;
+    float a=max(dot(n,normalize(lampA)),0.)/(.18+dot(lampA,lampA));
+    float b=max(dot(n,normalize(lampB)),0.)/(.18+dot(lampB,lampB));
+    color+=albedo*float3(1.80,1.03,.25)*(a+b)*.80;
+    float fresnel=.025+.975*pow(1.-max(dot(-rd,n),0.),5.);
+    float spec=pow(max(dot(reflect(-moon,n),-rd),0.),mix(97.,17.,rough));
+    color+=float3(.09,.135,.17)*spec*(1.-rough)*fresnel*3.;
+    float lampSpec=pow(max(dot(reflect(-normalize(lampA),n),-rd),0.),mix(105.,21.,rough))/(.4+dot(lampA,lampA));
+    lampSpec+=pow(max(dot(reflect(-normalize(lampB),n),-rd),0.),mix(105.,21.,rough))/(.4+dot(lampB,lampB));
+    color+=float3(1.15,.69,.19)*lampSpec*fresnel*(1.-rough);
+    return max(color+emission,0.);
+}
+
+static float3 ppTownArchitecture(PPIntersection h,float3 rd,float t,
+                                 texture2d<float> materials,sampler materialSampler) {
+    bool roof=h.material>=2100u;
+    uint id=roof?h.material-2100u:h.material-2000u;
+    PPTownBuilding b=ppTownBuilding(id);
+    float3 p=ppTownToLocal(h.point,b),n=ppTownDirectionToLocal(h.normal,b);
+    float seed=float((id*37u+17u)%101u)*.01;
+    float2 uv=abs(n.x)>.5?p.zy:p.xy;
+    float2 dx=dfdx(uv),dy=dfdy(uv);
+    float3 plaster=mix(float3(.27,.255,.207),float3(.18,.206,.181),seed);
+    float3 albedo=plaster*(.76+.24*noise(uv*7.2+seed));
+    float3 emission=float3(0);
+    if(roof) {
+        uv=b.style==1u||b.style==4u?p.xy:p.zy;
+        dx=dfdx(uv);dy=dfdy(uv);
+        float row=floor(uv.y*6.7),tile=hash21(float2(floor(uv.x*4.5+row*.5),row)+float(id));
+        float joint=min(fract(uv.y*6.7),min(fract(uv.x*4.5+row*.5),1.-fract(uv.x*4.5+row*.5)));
+        albedo=mix(float3(.024,.034,.036),float3(.068,.078,.072),tile)*mix(.46,1.,smoothstep(.015,.065,joint));
+        float3 photo=ppPhotographicMaterial(materials,materialSampler,3u,uv*1.1,dx*1.1,dy*1.1);
+        albedo=mix(albedo,photo*.19,.46);
+    } else {
+        float spacing=.73+seed*.24;
+        float vertical=abs(fract((uv.x+.11)/spacing)-.5)*spacing;
+        float horizontal=min(abs(uv.y-b.eave*.48),abs(uv.y-b.eave));
+        float brace=abs(fract((uv.x+uv.y*(b.style==2u?-.72:.72))/1.55)-.5)*.72;
+        float beam=min(vertical,horizontal);
+        if(b.style!=4u&&p.y<b.eave*.54)beam=min(beam,brace);
+        float timber=1.-smoothstep(.045,.078,beam);
+        float3 photo=ppPhotographicMaterial(materials,materialSampler,2u,uv*.74,dx*.74,dy*.74);
+        albedo=mix(albedo,photo*.50,.48);
+        albedo=mix(albedo,float3(.030,.025,.016)*(.7+noise(uv*13.)*.5),timber);
+        if(abs(n.y)<.5) {
+            float wallHalf=abs(n.x)>.5?b.halfSize.y:b.halfSize.x;
+            float windowY=b.eave>.3?b.eave*.70:1.7;
+            float2 q=uv;
+            float ground=ppTownGroundHeight(h.point.xz)-b.origin.y;
+            for(uint window=0;window<2u;++window) {
+                float x=(window==0u?-.48:.48)*wallHalf;
+                float2 size=float2(.40+seed*.17,.69+seed*.12);
+                float2 delta=(q-float2(x,windowY))/size;
+                float border=max(abs(delta.x),abs(delta.y));
+                float glass=1.-smoothstep(.45,.51,border);
+                float surround=1.-smoothstep(.56,.64,border);
+                albedo=mix(albedo,float3(.019,.017,.010),surround);
+                albedo=mix(albedo,float3(.006,.010,.009),glass);
+                float lit=hash11(float(id)*13.+float(window)*7.+floor(n.x+n.z)*29.);
+                float room=lit>.33?(.18+lit*.62):.006;
+                emission+=ppWindow(q,float2(x,windowY),size,room,t)*.60;
+            }
+            float2 door=float2(q.x-wallHalf*.06,q.y-ground-.68);
+            float edge=max(abs(door.x)/.34,abs(door.y)/.70);
+            if(edge<1.06&&p.y<b.eave*.55)albedo=float3(.023,.018,.010)*(.7+.3*noise(q*19.));
+        }
+    }
+    float3 moon=normalize(float3(-.61,.76,-.23));
+    float diffuse=max(dot(h.normal,moon),0.);
+    float3 color=albedo*(float3(.019,.027,.033)+float3(.065,.091,.110)*diffuse);
+    float3 lamp=float3(2.85,3.34,1.)-h.point;
+    color+=albedo*float3(1.1,.75,.27)*max(dot(h.normal,normalize(lamp)),0.)/(.4+dot(lamp,lamp));
+    float weather=.96+.025*sin(t*3.7+float(id));
+    return max(color+emission*weather,0.);
+}
+
+static float3 ppTownLandscapeColor(PPIntersection h,float3 ray,float t) {
+    float3 p=h.point,n=h.normal;
+    float canopyHeight=(noise(p.xz*.62+p.y*.13)-.5)*.48;
+    if(h.material==1800u)canopyHeight*=2.2;
+    n=ppReliefNormal(n,p,canopyHeight);
+    float shade=.32+.68*max(dot(n,normalize(float3(-.6,.8,-.2))),0.);
+    float mottling=noise(p.xz*.27)*.57+noise(p.xz*1.1)*.43;
+    float3 color;
+    if(h.material==1800u) {
+        float wooded=.5+.5*noise(p.xz*.62);
+        color=mix(float3(.009,.018,.018),float3(.020,.036,.033),mottling)*shade;
+        color*=.72+.28*wooded;
+    } else {
+        float2 uv=abs(h.normal.x)>.55?p.zy:p.xy;
+        uv+=p.z*.17;
+        float2 leaves=uv*15.,cell=floor(leaves),f=fract(leaves),seed=hash22(cell);
+        float2 direction=normalize(seed-.5+float2(.031,-.017));
+        float2 shifted=f-.5+(seed-.5)*.8;
+        float2 leaf=float2(dot(shifted,direction),dot(shifted,float2(-direction.y,direction.x)));
+        leaf/=float2(.19+seed.x*.13,.40+seed.y*.30);
+        float shape=(1.-smoothstep(.55,1.05,length(leaf)))*step(.17,seed.y);
+        float vein=(1.-smoothstep(.025,.075,abs(leaf.x+leaf.y*.13)))*shape;
+        float twig=exp(-abs(sin(uv.x*5.2+uv.y*3.7+noise(uv*1.4)))*38.);
+        float footprint=max(length(dfdx(leaves)),length(dfdy(leaves)));
+        float detail=1.-smoothstep(.32,1.0,footprint);
+        float foliage=.78+(.22*shape-.10)*detail;
+        float3 leafColor=mix(float3(.003,.010,.004),float3(.018,.037,.010),mottling);
+        leafColor*=.40+foliage*.95+vein*.025*detail;
+        leafColor=mix(leafColor,float3(.018,.012,.006),twig*.40*detail);
+        color=leafColor*shade;
+    }
+    float fog=1.-exp(-h.distance*.0065);
+    return mix(color,float3(.010,.020,.029),fog*.76);
+}
+
+struct PPCameraPose {
+    float3 origin;
+    float3 target;
+    float framing;
+};
+
+// The six-minute route stays on the open forecourt and the right-hand lane.
+// Periodic cubic Hermite interpolation joins both position and velocity at
+// every stop and at the loop seam, without cuts, roll or a handheld bob.
+static PPCameraPose ppCameraStop(uint index) {
+    switch(index%12u) {
+        case 0:return {float3(6.45,2.70,-10.0),float3(1.20,2.35,4.0),1.00};
+        case 1:return {float3(3.80,2.45,-7.00),float3(.25,2.40,3.70),.98};
+        case 2:return {float3(-.10,2.20,-4.70),float3(.20,2.45,3.55),.91};
+        case 3:return {float3(-1.90,2.05,-2.45),float3(1.10,2.45,3.45),.78};
+        case 4:return {float3(2.60,2.05,-2.50),float3(-.30,2.45,3.55),.80};
+        case 5:return {float3(5.45,2.12,-.15),float3(.60,2.60,3.70),.79};
+        case 6:return {float3(5.99,2.15,3.00),float3(6.40,3.00,12.00),.76};
+        case 7:return {float3(5.98,2.48,7.20),float3(5.70,3.50,15.00),.90};
+        case 8:return {float3(5.98,2.60,8.80),float3(-2.00,3.60,12.80),.88};
+        case 9:return {float3(5.90,2.35,1.80),float3(-1.20,2.60,3.80),.74};
+        case 10:return {float3(5.48,2.45,.10),float3(-3.00,2.50,4.00),.85};
+        default:return {float3(7.20,2.70,-5.40),float3(4.00,2.55,6.80),1.00};
+    }
+}
+
+static float3 ppCameraCurve(float3 a,float3 b,float3 c,float3 d,float v) {
+    float v2=v*v,v3=v2*v;
+    return (2.*v3-3.*v2+1.)*b+(v3-2.*v2+v)*(c-a)*.325
+          +(-2.*v3+3.*v2)*c+(v3-v2)*(d-b)*.325;
+}
+
+static PPCameraPose ppCameraPose(float t) {
+    float route=fract(max(t,0.)/360.)*12.;
+    uint stop=uint(floor(route));float v=fract(route);
+    PPCameraPose a=ppCameraStop((stop+11u)%12u),b=ppCameraStop(stop);
+    PPCameraPose c=ppCameraStop((stop+1u)%12u),d=ppCameraStop((stop+2u)%12u);
+    float lens=ppCameraCurve(float3(a.framing),float3(b.framing),float3(c.framing),float3(d.framing),v).x;
+    return {ppCameraCurve(a.origin,b.origin,c.origin,d.origin,v),
+            ppCameraCurve(a.target,b.target,c.target,d.target,v),lens};
+}
+
+static float3 ppCameraOrigin(float t) { return ppCameraPose(t).origin; }
+static float3 ppCameraRay(float2 p,float aspect,PPCameraPose pose) {
+    float3 forward=normalize(pose.target-pose.origin);
+    float3 right=normalize(cross(forward,float3(0,1,0))),up=cross(right,forward);
+    float framing=mix(.86,1.26,smoothstep(.65,1.45,aspect))*pose.framing;
+    return normalize(forward*framing-right*p.x+up*(p.y-.49));
+}
+
+static float3 ppCameraRay(float2 p,float aspect,float t) { return ppCameraRay(p,aspect,ppCameraPose(t)); }
+// Retain an explicit fixed reference for matching the original diagnostic images.
+static float3 ppCameraOrigin() { return ppCameraStop(0).origin; }
+static float3 ppCameraRay(float2 p,float aspect) { return ppCameraRay(p,aspect,ppCameraStop(0)); }
+
+// Six world-space particle sheets approximate a rain volume. Each is projected
+// and depth-tested independently, with streak length, wind and lighting in metres.
+static float3 ppRainVolume(float3 ro,float3 rd,float maxDistance,float t,float density,float3 view) {
+    if(density<=0.)return float3(0);
+    float3 radiance=float3(0);
+    float viewDot=max(dot(rd,view),.08);
+    for(int layer=0;layer<6;++layer) {
+        float l=float(layer),depth=2.1+l*l*.63;
+        float d=depth/viewDot;
+        float3 world=ro+rd*d;
+        float wind=.74+.27*sin(t*.23+l*1.7);
+        float drift=.74*t-.27/.23*cos(t*.23+l*1.7);
+        // A diagonal world axis keeps the sheets resolved when looking along
+        // the inn's side as well as toward its front; weather never uses p.
+        float2 q=float2((dot(world.xz,float2(.8,.6))-drift)*4.8,world.y*2.4);
+        float col=floor(q.x),speed=5.2+hash11(col+l*31.)*2.5;
+        q.y+=t*speed*2.4;
+        q.x+=sin(world.y*.61+t*.47+l)*.11;
+        // All lanes evaluate the projected footprint before depth, shelter or
+        // random coverage diverge, keeping distant streak AA stable in motion.
+        float footprint=fwidth(q.x)*.60;
+        float2 cell=floor(q),f=fract(q),r=hash22(cell+l*71.3);
+        if(d>=maxDistance)continue;
+        if(world.y<1.20 && world.z>2.32 && world.z<3.25 && world.x> -3.8 && world.x<2.6)continue;
+        if(r.x>density*(.28+l*.075))continue;
+        float x=.13+r.y*.74;
+        float streakLength=.21+hash21(cell+51.)*.37;
+        float naturalWidth=.0040+hash21(cell+7.3)*.0045;
+        float width=max(naturalWidth,footprint);
+        float distanceX=abs(f.x-x+(f.y-.5)*wind/speed*2.0);
+        float cross=exp(-distanceX/width)*naturalWidth/width;
+        float along=(f.y-.5)/streakLength;
+        float envelope=exp(-along*along*5.5);
+        float facets=.50+.50*sin(along*13.+r.x*47.)*sin(along*7.7+r.y*61.);
+        float streak=cross*envelope*(.50+.50*facets);
+        float3 lampA=float3(-.87,1.54,2.71)-world,lampB=float3(2.54,1.56,2.71)-world;
+        float3 lampC=float3(2.85,3.34,1.00)-world;
+        float warm=1.3/(.45+dot(lampA,lampA))+1.3/(.45+dot(lampB,lampB))
+                  +.75/(.4+dot(lampC,lampC));
+        float backlight=.35+.65*pow(max(dot(normalize(lampA),-rd),0.),2.);
+        float3 light=float3(.075,.105,.134)+float3(1.8,1.15,.32)*warm*backlight;
+        radiance+=light*streak*(.30+.30*r.y)*exp(-depth*.023);
+    }
+    float dripDistance=(2.24-ro.z)/(abs(rd.z)>.00001?rd.z:.00001);
+    float3 dripPoint=ro+rd*dripDistance;
+    float dripFootprint=fwidth(dripPoint.x)*.65;
+    if(abs(rd.z)>.001) {
+        float d=dripDistance;
+        if(d>0. && d<maxDistance) {
+            float3 point=dripPoint;
+            if(point.y>0. && point.y<2.86) {
+                for(int drip=0;drip<7;++drip) {
+                    float x=-3.78+float(drip)*1.19;
+                    float seed=hash11(float(drip)+31.7);
+                    float phase=fract(t*(1.43+seed*.6)+seed*7.);
+                    float y=2.84-phase*2.84;
+                    float radius=max(.0035,dripFootprint);
+                    float splash=exp(-abs(point.x-x-sin(phase*2.1)*.015)/radius)
+                                *exp(-pow((point.y-y)/.054,2.));
+                    float3 light=float3(.046,.061,.071)+float3(.30,.20,.055)
+                                /(1.+pow(point.x-2.5,2.)+pow(point.y-1.6,2.));
+                    radiance+=light*splash*density;
+                }
+            }
+        }
+    }
+    return radiance;
+}
+
+static float3 ppRainVolume(float3 ro,float3 rd,float maxDistance,float t,float density) {
+    PPCameraPose pose=ppCameraPose(t);
+    return ppRainVolume(ro,rd,maxDistance,t,density,normalize(pose.target-pose.origin));
+}
+
+static float ppRainAmount(float2 p,float t,float density) {
+    PPCameraPose pose=ppCameraPose(t);
+    return dot(ppRainVolume(pose.origin,ppCameraRay(p,1.77778,pose),100.,t,density,
+                           normalize(pose.target-pose.origin)),float3(.2126,.7152,.0722));
+}
+
+static float ppSplashes(float2 p, float t, float density) {
+    if (density <= 0.0) return 0.0;
+    float2 q = p * 2.4, cell = floor(q), f = fract(q);
+    float seed = hash21(cell + 112.1);
+    float clock=t*.92+seed*13.;
+    float phase=fract(clock);
+    float2 center=.22+hash22(cell+floor(clock)*31.7)*.56;
+    float radius=length(f-center);
+    float ring = exp(-abs(radius - phase * 0.45) * 112.0) * (1.0 - phase) * smoothstep(0.02, 0.12, phase);
+    return ring * step(seed, density * 0.8);
+}
+
+static float3 ppSignFaceFiltered(float2 uv,float t,texture2d<float> atlas,sampler signSampler,
+                                  float2 dx,float2 dy) {
+    float3 mask=atlas.sample(signSampler,uv,gradient2d(dx,dy)).rgb;
+    float4 wood=ppWood(uv*float2(.85,1.12));
+    float pigment=noise(uv*72.),fine=noise(uv*239.);
+    float scratches=pow(1.-abs(sin(uv.x*423.+noise(uv*float2(17,3))*3.)),17.)
+                   *smoothstep(.43,.75,noise(uv*float2(93,13)));
+    float field=1.-smoothstep(.59,.66,uv.y);
+    float3 base=mix(float3(.016,.057,.031),float3(.006,.010,.007),field);
+    float edge=min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y));
+    float raised=max(mask.b,1.-smoothstep(.045,.075,edge));
+    base=mix(base,float3(.019,.082,.042),raised*.65);
+    base*=.69+pigment*.29+fine*.12;
+    float loss=smoothstep(.77,.91,pigment*.55+fine*.45)*.50+scratches*.30;
+    float3 color=mix(base,wood.rgb*.55,loss);
+    float paintWear=1.-loss*.63;
+    color=mix(color,float3(.72,.68,.51)*(.80+pigment*.17),mask.r*paintWear);
+    color=mix(color,float3(.53,.39,.14)*(.74+pigment*.22),mask.g*paintWear);
+    color=mix(color,float3(.24,.18,.067)*(.67+fine*.31),mask.b*paintWear);
+    float bevel=clamp(dfdx(mask.b)*.35-dfdy(mask.b)*.55,-.13,.13);
+    color+=float3(.18,.15,.08)*bevel;
+    float water=pow(max(0.,sin(uv.x*47.+noise(uv*17.)*2.-t*.24)),19.);
+    color+=float3(.006,.009,.010)*water;
+    return max(color,0.);
+}
+
+static float3 ppSignFace(float2 uv,float t,texture2d<float> atlas,sampler signSampler) {
+    return ppSignFaceFiltered(uv,t,atlas,signSampler,dfdx(uv),dfdy(uv));
+}
+
+static float ppSignShape(float2 uv) {
+    float2 q=abs(uv-.5);
+    float body=max(q.x-.472,q.y-.365);
+    float arch=length((uv-float2(.5,uv.y<.5?.155:.845))*float2(1.,1.25))-.259;
+    return min(body,arch);
+}
+
+static void ppSignBasis(float t, thread float3 &center, thread float3 &right, thread float3 &down) {
+    float a = ppSignAngle(t), yaw = 0.12 * sin(t * 0.71 + 0.5) - 0.13;
+    right = float3(cos(a) * cos(yaw), sin(a), -cos(a) * sin(yaw));
+    down = float3(sin(a) * cos(yaw), -cos(a), -sin(a) * sin(yaw));
+    center = float3(2.49, 3.26, 1.57) + down * 0.77;
+}
+
+static float ppChimneySmoke(float3 camera,float3 ray,float opaqueDistance,float t) {
+    float3 chimney=float3(-3.05,5.73,4.77);
+    float3 facing=normalize(float3(camera.x-chimney.x,0,camera.z-chimney.z));
+    float divisor=dot(ray,facing);
+    if(abs(divisor)<.00001)return 0.;
+    float d=dot(chimney-camera,facing)/divisor;
+    if(d<=0. || d>=opaqueDistance)return 0.;
+    float3 point=camera+ray*d;
+    float height=point.y-chimney.y;
+    if(height<0. || height>3.6)return 0.;
+    float3 lateral=normalize(cross(float3(0,1,0),facing));
+    float3 wind=float3(.28*height+sin(height*1.6-t*.35)*height*.09,0,.08*height);
+    float width=.09+height*.24;
+    float profile=exp(-pow((dot(point-chimney-wind,lateral))/width,2.));
+    profile*=smoothstep(0.,.18,height)*(1.-smoothstep(1.3,3.6,height));
+    float detail=fbm(float2(point.x*3.5+point.z*1.7-t*.05,height*3.8-t*.15));
+    return profile*(.24+.50*detail);
+}
+
+static float3 prancingPonyScene(float2 p, float aspect, float t, constant NightUniforms &u,
+                                texture2d<float> ponySignAtlas, texture2d<float> ponyMaterials, sampler ponySignSampler) {
+    float density = clamp(u.starDensity, 0.0, 1.0);
+    PPCameraPose pose=ppCameraPose(t);
+    float3 camera=pose.origin,forward=normalize(pose.target-camera);
+    float3 rd=ppCameraRay(p,aspect,pose);
+    // Clouds and the distant skyline use world heading/elevation, so they
+    // turn with the scenery instead of remaining attached to the display.
+    float2 sky=float2(dot(rd.xz,float2(.70,.27)),.49+rd.y);
+    float cloud = fbm(float2(sky.x * 3.4 + t * 0.009, sky.y * 3.7 + rd.z*.75 - t * 0.003));
+    float litCloud = pow(max(0.0, dot(rd,normalize(float3(-.34,.90,.65)))), 9.0);
+    float3 color = mix(float3(0.003, 0.008, 0.019), float3(0.007, 0.014, 0.022), smoothstep(0.18, 0.85, cloud));
+    color += float3(0.007, 0.013, 0.023) * litCloud * (0.5 + cloud);
+    float hills = 0.48 + noise(rd.xz * 2.5 + 31.4) * 0.13 + 0.025 * noise(rd.xz * 28.0 + 18.1);
+    color = mix(color, float3(0.006, 0.015, 0.024), smoothstep(hills + 0.01, hills - 0.01, sky.y));
+    PPIntersection hit = ppTrace(camera, rd);
+    float2 groundDX=dfdx(hit.point.xz*.85),groundDY=dfdy(hit.point.xz*.85);
+    float cobbleFootprint=max(length(groundDX*float2(4.45,5.65)/.85),length(groundDY*float2(4.45,5.65)/.85));
+    float cobbleDetail=1.-smoothstep(.36,1.15,cobbleFootprint);
+    if (hit.distance < 600.0) {
+        if(hit.material>=1800u&&hit.material<=1802u) {
+            color=ppTownLandscapeColor(hit,rd,t);
+        } else if(hit.material>=2000u&&hit.material<2200u) {
+            color=ppTownArchitecture(hit,rd,t,ponyMaterials,ponySignSampler);
+            float haze=1.-exp(-hit.distance*.006);
+            color=mix(color,float3(.009,.018,.025),haze*.70);
+        } else if (hit.material == 3) {
+            float3 w = hit.point;
+            float roadDistance=ppTownRoadDistance(w.xz);
+            float street=1.-smoothstep(-.10,.55,roadDistance);
+            float4 cobble=ppStreetCobbles(w.xz);
+            float lane=abs(w.x-ppLaneCenter(w.z));
+            float muddyHalf=mix(1.52,.59,smoothstep(1.,7.,w.z));
+            float mud=.76*(1.-smoothstep(muddyHalf-.20,muddyHalf+.26,lane+(noise(w.xz*3.)-.5)*.13));
+            float apron=(1.-smoothstep(3.10,3.70,w.z))*smoothstep(-1.5,-.8,w.z)
+                        *(1.-smoothstep(4.6,5.3,abs(w.x+.3)));
+            mud*=1.-apron*.79;
+            float stoneHeight=cobble.y*mix(1.,.20,mud)*cobbleDetail*street;
+            float parallax=stoneHeight/max(-dot(rd,hit.normal),.17);
+            w-=rd*parallax;hit.distance-=parallax;
+            cobble=ppStreetCobbles(w.xz);
+            float joint=mix(.78,cobble.x,cobbleDetail),id=mix(.5,cobble.z,cobbleDetail);
+            float grain=noise(w.xz*53.);
+            float3 groundMicro=ppPhotographicMaterial(ponyMaterials,ponySignSampler,1,w.xz*.85,groundDX,groundDY);
+            float3 stone=mix(float3(.008,.010,.010),float3(.021,.025,.025)*( .70+id*.50),joint);
+            stone=mix(stone,groundMicro*.087,.55*joint);
+            float3 soil=float3(.016,.014,.010)*(.64+noise(w.xz*31.)*.42);
+            stone=mix(stone,soil,mud);
+            float garden=noise(w.xz*1.7)*.50+noise(w.xz*7.3)*.35+noise(w.xz*23.)*.15;
+            float3 turf=mix(float3(.006,.014,.007),float3(.017,.028,.012),garden);
+            float tuft=pow(max(0.,sin(w.x*71.+noise(w.xz*13.)*8.)),9.)*.003;
+            turf+=float3(.010,.017,.006)*tuft;
+            stone=mix(turf,stone,street);
+            float halfWidth=mix(4.25,.95,smoothstep(0.,7.,w.z));
+            float gutter=exp(-pow((lane-halfWidth)/.095,2.));
+            float rutA=exp(-pow((w.x-ppLaneCenter(w.z)-.52)/.12,2.));
+            float rutB=exp(-pow((w.x-ppLaneCenter(w.z)+.52)/.12,2.));
+            float ruts=max(rutA,rutB)*(1.-apron)*.60;
+            stone*=1.-gutter*.45;
+            float wetField=noise(w.xz*.68+8.1)+noise(w.xz*2.3)*.11;
+            float puddle=smoothstep(.38,.63,wetField);
+            puddle=max(puddle,max(gutter*.88,ruts));
+            puddle*=smoothstep(.968,.998,hit.normal.y);
+            puddle*=street;
+            float microHeight=(dot(groundMicro,float3(.2126,.7152,.0722))-.25)*.0025;
+            float splashes = ppSplashes(w.xz, t, density);
+            float2 ripple = float2(sin(w.x * 17.0 + t * 2.7), cos(w.z * 19.0 - t * 2.1)) * 0.008;
+            ripple += (noise(w.xz * 13.0 + t * 0.13) - 0.5) * 0.025;
+            float relief=(cobble.y*mix(1.,.20,mud)*cobbleDetail+(grain-.5)*.002*cobbleDetail+microHeight-gutter*.012)*street+tuft*(1.-street);
+            float3 stoneNormal=ppReliefNormal(hit.normal,w,relief);
+            stone*=.48+.52*max(dot(stoneNormal,normalize(float3(-.5,.72,-.3))),0.);
+            float3 waterNormal=normalize(hit.normal+float3(ripple.x,0,ripple.y));
+            float3 n=normalize(mix(stoneNormal,waterNormal,.95*puddle));
+            float3 ref = reflect(rd, n);
+            float3 reflection = float3(0.031, 0.057, 0.086) * (0.72 + cloud * 0.3);
+            float broken=smoothstep(.18,.76,noise(w.xz*float2(5.,29.)+t*.04));
+            reflection+=ppReflectedWindows(w,ref,t,grain)*(1.4+broken*.65);
+            if(ref.z>.001) {
+                float d=(3.24-w.z)/ref.z;
+                if(d>0.) {
+                    float3 point=w+ref*d;
+                    float arch=exp(-pow((point.x+.5)*1.7,2.))*exp(-pow((point.y-.6),2.));
+                    reflection+=float3(.17,.067,.017)*arch;
+                }
+            }
+            float viewAngle = pow(1.0 - max(-rd.y, 0.0), 4.0);
+            color = stone * mix(0.82, 0.16, puddle) + reflection * mix(0.27, 1.45, puddle) * viewAngle *mix(.045,1.,street);
+            float3 lampA = float3(-0.87, 1.54, 2.71) - w, lampB = float3(2.54, 1.56, 2.71) - w;
+            color += float3(0.20, 0.071, 0.014) * (1.0 / (1.0 + dot(lampA, lampA)) + 1.0 / (1.0 + dot(lampB, lampB))) * joint;
+            color += float3(0.040, 0.066, 0.091) * splashes * (0.30 + puddle) * viewAngle *(.2+.8*street);
+            for(uint lamp=0;lamp<3;++lamp) {
+                float3 light=ppStreetLamp(lamp)-w;
+                color+=float3(.12,.075,.024)*max(dot(stoneNormal,normalize(light)),0.)/(.5+dot(light,light));
+            }
+            float mist = 1.0 - exp(-hit.distance * 0.014);
+            color = mix(color, float3(0.008, 0.018, 0.030), mist);
+            if(w.z>3.05 && w.z<6.0 && abs(w.x+.47)<.85)color*=.11;
+            // Ground remains an actual surface in the far lanes. The previous
+            // full blend into sky at62m made open angles look like a blue void.
+            color = mix(color,float3(.009,.018,.025),smoothstep(45.,300.,hit.distance)*.76);
+        } else {
+            color = ppArchitecture(hit,rd,t,ponyMaterials,ponySignSampler);
+            color = mix(color, float3(0.005, 0.008, 0.011), 1.0 - exp(-hit.distance * 0.009));
+        }
+    }
+    // World-sized smoke is occluded by nearer roofs and cannot project from
+    // behind the camera during the turn back from the uphill lane.
+    color=mix(color,float3(.045,.064,.086),ppChimneySmoke(camera,rd,hit.distance,t));
+    // Actual swinging sign: a rotating 3D face with perspective foreshortening.
+    float3 signCenter, signRight, signDown;
+    ppSignBasis(t, signCenter, signRight, signDown);
+    float3 normal = normalize(cross(signRight, signDown));
+    float denom = dot(rd, normal);
+    if (abs(denom) > 0.0001) {
+        float d = dot(signCenter - camera, normal) / denom;
+        float3 point = camera + rd * d, local = point - signCenter;
+        float2 uv = float2(dot(local, signRight) / 0.85, dot(local, signDown) / 1.12) + 0.5;
+        if(denom>0.)uv.x=1.-uv.x;
+        float2 uvDX=dfdx(uv),uvDY=dfdy(uv);
+        if (d > 0.0 && d < hit.distance && ppSignShape(uv) < 0.0) {
+            float3 face = ppSignFaceFiltered(uv,t,ponySignAtlas,ponySignSampler,uvDX,uvDY);
+            float3 lamp=float3(2.85,3.34,1.00)-point;
+            float3 faceNormal=denom<0.?normal:-normal;
+            float practical=max(dot(faceNormal,normalize(lamp)),0.)/(.28+dot(lamp,lamp));
+            float3 illumination=float3(.045,.060,.071)+float3(1.10,.78,.31)*practical*.83;
+            color=face*illumination;
+            color += float3(0.018, 0.027, 0.038) * pow(max(dot(reflect(rd, normal), normalize(float3(-0.4, 0.7, -0.6))), 0.0), 37.0);
+            hit.distance = d;
+        }
+    }
+    // Small iron chains connect the same moving top corners to the fixed beam.
+    for (int chain = 0; chain < 2; ++chain) {
+        float side = chain == 0 ? -1.0 : 1.0;
+        float3 a = float3(2.49 + side * 0.29, 3.28, 1.57);
+        float3 b = signCenter + signRight * side * 0.29 - signDown * 0.54;
+        float3 v = b - a, w = camera - a;
+        float aa = dot(rd, rd), bb = dot(rd, v), cc = dot(v, v), dd = dot(rd, w), ee = dot(v, w);
+        float denom = aa * cc - bb * bb;
+        float along = clamp((aa * ee - bb * dd) / max(denom, 0.00001), 0.0, 1.0);
+        float rayT = dot(a + v * along - camera, rd);
+        float dist = length(camera + rd * rayT - a - v * along);
+        float chainWidth = 0.010 + 0.003 * sin(along * 105.0);
+        if (rayT > 0.0 && rayT < hit.distance && dist < chainWidth) color = float3(0.10, 0.13, 0.15);
+    }
+    // Lamp halos and the low mist move in perspective with the buildings.
+    for(uint lamp=0;lamp<3;++lamp) {
+        float3 point=lamp==0?float3(-.87,1.54,2.71):(lamp==1?float3(2.54,1.56,2.71):float3(2.85,3.34,1.00));
+        float3 v=point-camera;float along=dot(v,rd);
+        if(along>0. && along<hit.distance+.3) {
+            float radial=length(v-rd*along);
+            float glow=exp(-pow(radial/.52,2.))/(1.+dot(v,v)*.035);
+            color+=float3(.010,.0065,.0017)*glow;
+        }
+    }
+    float3 fogPoint=camera+rd*min(18.,hit.distance);
+    float fog=fbm(fogPoint.xz*.20+float2(-t*.016,t*.005));
+    color=mix(color,float3(.013,.019,.022),fog*.12*exp(-pow(max(fogPoint.y,0.)*.65,2.)));
+    color += ppRainVolume(camera,rd,hit.distance,t,density,forward);
+    return max(color, 0.0);
+}

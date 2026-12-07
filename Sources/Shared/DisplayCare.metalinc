@@ -1,0 +1,42 @@
+// Software output care complements display sleep and the monitor's panel care.
+// All times are real active-presentation seconds, independent of Motion/FPS.
+// reserved1 bits: 1 = care enabled, 2 = fade to black after twenty minutes.
+static float careZoom(float time) {
+    return 1.0 + 0.035 * smoothstep(0.0, 300.0, max(0.0, time));
+}
+
+static float2 careOffset(float time, float aspect) {
+    float t = max(0.0, time), zoom = careZoom(t);
+    float2 margin = float2(aspect, 1.0) * (0.5 - 0.5 / zoom) * 0.88;
+    float2 drift = float2(0.018 * sin(t / 77.0) + 0.008 * sin(t / 31.0),
+                          0.010 * sin(t / 93.0) + 0.004 * sin(t / 47.0));
+    return clamp(drift, -margin, margin);
+}
+
+static float2 careCoordinates(float2 p, float aspect, float time) {
+    float2 center = float2(0.0, 0.5);
+    return center + (p - center) / careZoom(time) + careOffset(time, aspect);
+}
+
+static float careGain(float time, uint flags, bool rotate) {
+    if ((flags & 1u) == 0u) return 1.0;
+    float t = max(0.0, time);
+    float gain = mix(1.0, 0.60, smoothstep(45.0, 180.0, t));
+    if (rotate) {
+        float phase = fmod(t, 600.0);
+        float fadeOut = 1.0 - smoothstep(597.5, 599.5, phase);
+        float fadeIn = t < 600.0 ? 1.0 : smoothstep(0.5, 2.5, phase);
+        gain *= fadeOut * fadeIn;
+    }
+    if ((flags & 2u) != 0u) gain *= 1.0 - smoothstep(1140.0, 1200.0, t);
+    return gain;
+}
+
+static float3 careOutput(float3 color, float time, uint flags, bool rotate) {
+    if ((flags & 1u) == 0u) return color;
+    // Cap emitted SDR signal peaks while preserving hue; this does not set a
+    // physical monitor brightness or perform the panel's hardware pixel refresh.
+    float peak = max(color.r, max(color.g, color.b));
+    color *= min(1.0, 0.75 / max(peak, 0.0001));
+    return max(color, 0.0) * careGain(time, flags, rotate);
+}

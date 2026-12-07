@@ -1,0 +1,363 @@
+// Contemporary continuation of Starry Night's quiet city-light accumulation.
+// Analytic architecture and emission remain sharp at the drawable's native size.
+
+// One simulated day lasts 480 seconds. Motion scales t before this function.
+// The scene begins at 19:00; these are illustrative hours, not a local ephemeris.
+static float mcTimeOfDay(float t) {
+    return fract((19.0 + t / 20.0) / 24.0) * 24.0;
+}
+
+static float mcSolarElevation(float hour) {
+    return sin((hour - 6.0) * (6.28318530718 / 24.0));
+}
+
+static float mcDaylight(float hour) {
+    return smoothstep(-0.12, 0.17, mcSolarElevation(hour));
+}
+
+static float mcDarkness(float hour) {
+    return 1.0 - smoothstep(-0.24, -0.025, mcSolarElevation(hour));
+}
+
+static float2 mcSunPosition(float hour, float aspect) {
+    float angle = (hour - 6.0) * (6.28318530718 / 24.0);
+    return float2(-cos(angle) * aspect * 0.445, 0.305 + sin(angle) * 0.655);
+}
+
+static float2 mcMoonPosition(float hour, float aspect) {
+    return mcSunPosition(fract((hour + 12.0) / 24.0) * 24.0, aspect);
+}
+
+static float3 mcSolarColor(float hour) {
+    return mix(float3(1.0, 0.34, 0.09), float3(1.0, 0.94, 0.79), smoothstep(0.0, 0.44, mcSolarElevation(hour)));
+}
+
+// Events hold their state between transitions. The short switch easing is
+// measured in simulated hours (0.012 h = 0.24 s at the default cycle speed).
+static float mcInterval(float hour, float start, float end) {
+    return smoothstep(start, start + 0.012, hour) * (1.0 - smoothstep(end, end + 0.012, hour));
+}
+
+static float mcHeldRoom(float2 room, float seed, float absoluteHour, float probability) {
+    float interval = 0.52 + hash21(room + seed + 17.0) * 1.46;
+    float phase = hash21(room + seed + 52.0) * interval;
+    float clock = (absoluteHour + phase) / interval;
+    float event = floor(clock);
+    float previous = step(hash21(room + seed + (event - 1.0) * 31.73), probability);
+    float next = step(hash21(room + seed + event * 31.73), probability);
+    return mix(previous, next, smoothstep(0.0, 0.012 / interval, fract(clock)));
+}
+
+// Qualitative schedules follow occupancy-controlled office zones, after-hours
+// overrides/cleaning, evening homes, and a few persistent circulation lights.
+// Exact event times and probabilities are this visual simulation's choices.
+static float mcRoomLightState(float2 room, float seed, float t, bool residential) {
+    float absoluteHour = 19.0 + t / 20.0;
+    float hour = mcTimeOfDay(t);
+    float r = hash21(room + seed + 91.0);
+    float r2 = hash21(room + seed + 173.0);
+    float floorSeed = hash11(room.y + seed + 43.0);
+    bool circulation = hash21(room + seed + 281.0) < (residential ? 0.018 : 0.027);
+    if (circulation) return 1.0;
+    if (residential) {
+        if (hash21(room + seed + 359.0) < 0.08) return 0.0; // vacant apartment/room
+        float eveningHour = hour < 10.0 ? hour + 24.0 : hour;
+        float arrives = 16.6 + r * 2.9;
+        float bedtime = 21.1 + r2 * 4.6;
+        if (r > 0.94) bedtime += 1.8;
+        float evening = mcInterval(eveningHour, arrives, bedtime);
+        float morningStart = 5.4 + r2 * 2.2;
+        float morning = mcInterval(hour, morningStart, morningStart + 0.65 + r * 1.4) * step(r2, 0.63);
+        float homeDay = mcInterval(hour, 10.0 + r * 1.4, 15.0 + r2 * 1.7) * step(r, 0.15);
+        float presence = mcHeldRoom(room, seed + 7.0, absoluteHour, 0.72 + r2 * 0.20);
+        return max(max(evening, morning), homeDay) * presence;
+    }
+    float opens = 7.1 + floorSeed * 1.5 + r * 0.75;
+    float closes = 16.8 + floorSeed * 1.8 + r2 * 0.85;
+    if (r > 0.84) closes = 20.0 + r2 * 3.1; // late-worker override
+    float work = mcInterval(hour, opens, closes);
+    float cleaningStart = 19.0 + floorSeed * 3.8;
+    float cleaning = mcInterval(hour, cleaningStart, cleaningStart + 0.24 + r2 * 0.45) * step(r, 0.14);
+    float presence = mcHeldRoom(room, seed + 31.0, absoluteHour, 0.75 + floorSeed * 0.17);
+    return max(work * presence, cleaning);
+}
+
+static float mcExteriorLight(float hour, float seed) {
+    float threshold = (hash11(seed) - 0.5) * 0.065;
+    return 1.0 - smoothstep(-0.055 + threshold, 0.015 + threshold, mcSolarElevation(hour));
+}
+
+static float3 mcSky(float2 p, float aspect, float t, constant NightUniforms &u) {
+    float hour = mcTimeOfDay(t);
+    float elevation = mcSolarElevation(hour);
+    float daylight = mcDaylight(hour);
+    float darkness = mcDarkness(hour);
+    float altitude = smoothstep(0.25, 1.0, p.y);
+    float3 night = mix(float3(0.022, 0.044, 0.069), float3(0.0035, 0.009, 0.025), pow(altitude, 0.68));
+    float3 day = mix(float3(0.47, 0.65, 0.79), float3(0.052, 0.235, 0.49), pow(altitude, 0.62));
+    float3 col = mix(night, day, daylight);
+    float twilight = exp(-abs(elevation) * 8.5);
+    float horizon = exp(-pow((p.y - 0.315) * 3.7, 2.0));
+    float3 dawn = hour < 12.0 ? float3(0.64, 0.22, 0.14) : float3(0.70, 0.245, 0.070);
+    col = mix(col, dawn, twilight * horizon * 0.72);
+    float cityGlow = exp(-pow((p.y - 0.32) * 8.0, 2.0));
+    col += mix(float3(0.032, 0.024, 0.018), float3(0.006, 0.031, 0.043), smoothstep(-0.3, 0.6, p.x)) * cityGlow * darkness;
+    float pixel = 1.0 / max(u.resolution.y, 1.0);
+    if (darkness > 0.001) {
+        float2 celestial = p + float2(t * 0.00008, t * 0.000016);
+        float3 stars = starField(celestial, t, 91.0, u.starDensity, pixel * 0.85, 123.0, 0.0);
+        stars += starField(celestial, t, 193.0, u.starDensity, pixel * 0.60, 277.0, 0.0) * 0.45;
+        col += stars * smoothstep(0.42, 0.86, p.y) * 0.75 * darkness;
+        if (u.meteors != 0) col += shootingStar(p, t + 4.5, aspect) * 0.60 * darkness;
+    }
+    float2 sun = mcSunPosition(hour, aspect);
+    float sunDistance = length(p - sun);
+    float sunVisibility = smoothstep(-0.045, 0.015, elevation);
+    float sunDisk = 1.0 - smoothstep(0.016 - pixel, 0.016 + pixel, sunDistance);
+    float3 sunColor = mcSolarColor(hour);
+    col += sunColor * (sunDisk * 1.9 + exp(-sunDistance * 24.0) * 0.16 + exp(-sunDistance * 5.0) * 0.027) * sunVisibility;
+    float moonVisibility = smoothstep(-0.045, 0.035, -elevation) * darkness;
+    float2 moonPosition = mcMoonPosition(hour, aspect);
+    col += moon(p - moonPosition + float2(aspect * 0.295, 0.778), aspect, pixel, 4) * 0.75 * moonVisibility;
+
+    float cloud = fbm(float2(p.x * 3.1 + t * 0.0017, p.y * 8.3 + t * 0.0005) + 93.0);
+    float clouds = smoothstep(0.47, 0.70, cloud) * smoothstep(0.34, 0.62, p.y);
+    float3 cloudDay = mix(float3(0.29, 0.40, 0.52), float3(0.74, 0.80, 0.84), smoothstep(0.48, 0.70, cloud));
+    float3 cloudColor = mix(float3(0.026, 0.038, 0.055), cloudDay, daylight);
+    cloudColor = mix(cloudColor, sunColor * float3(0.58, 0.46, 0.40), twilight * 0.62);
+    col = mix(col, cloudColor, clouds * mix(0.38, 0.78, daylight));
+    return col;
+}
+
+static float mcAABox(float2 p, float2 low, float2 high, float pixel) {
+    float2 a = smoothstep(low - pixel, low + pixel, p);
+    float2 b = 1.0 - smoothstep(high - pixel, high + pixel, p);
+    return a.x * a.y * b.x * b.y;
+}
+
+static float4 mcTower(float2 p, float aspect, float t, uint layer, constant NightUniforms &u) {
+    float pixel = 1.0 / max(u.resolution.y, 1.0);
+    float l = float(layer);
+    float hour = mcTimeOfDay(t);
+    float daylight = mcDaylight(hour);
+    float elevation = mcSolarElevation(hour);
+    float sunX = -cos((hour - 6.0) * (6.28318530718 / 24.0));
+    float cell = layer == 0 ? 0.051 : layer == 1 ? 0.092 : 0.157;
+    float offset = layer == 0 ? 0.018 : layer == 1 ? 0.056 : 0.039;
+    float id = floor((p.x + offset) / cell);
+    float seed = id * 23.71 + l * 173.9 + 82.4;
+    float r = hash11(seed);
+    float center = (id + 0.5) * cell - offset + (r - 0.5) * cell * 0.14;
+    float width = cell * (0.57 + hash11(seed + 23.0) * 0.38);
+    float base = layer == 0 ? 0.272 : layer == 1 ? 0.258 : 0.247;
+    float height = layer == 0 ? 0.075 + pow(hash11(seed + 8.0), 0.8) * 0.215
+                 : layer == 1 ? 0.115 + pow(hash11(seed + 8.0), 0.9) * 0.285
+                              : 0.080 + pow(hash11(seed + 8.0), 0.9) * 0.325;
+    uint style = uint(hash11(seed + 44.1) * 4.0);
+    float landmarkCell = floor((-min(aspect * 0.18, 0.27) + offset) / cell);
+    bool landmark = layer == 2 && id == landmarkCell;
+    if (landmark) { width = 0.087; height = 0.440; style = 4; }
+
+    float x = p.x - center;
+    float y = p.y - base;
+    float roofInset = 0.0;
+    if (style == 1) roofInset = y > height * 0.88 ? width * 0.15 : 0.0;
+    if (style == 2) roofInset = y > height * 0.91 ? width * 0.21 : y > height * 0.79 ? width * 0.085 : 0.0;
+    if (style == 4) roofInset = width * 0.27 * smoothstep(height * 0.69, height, y);
+    float silhouette = mcAABox(float2(x, y), float2(-width * 0.5 + roofInset, 0.0),
+                               float2(width * 0.5 - roofInset, height), pixel);
+
+    // Roof equipment and thin aerials belong to the same silhouette, rather
+    // than a glowing outline around the entire building.
+    float roofBox = mcAABox(float2(x, y), float2(-width * 0.22, height - pixel),
+                            float2(width * 0.14, height + min(width * 0.14, 0.012)), pixel);
+    float roofVent = mcAABox(float2(x, y), float2(width * 0.25, height - pixel),
+                             float2(width * 0.34, height + 0.004 + 0.004 * r), pixel);
+    if (style != 0 && style != 3) roofVent = 0.0;
+    float mastHeight = landmark ? 0.055 : 0.008 + width * hash11(seed + 14.0) * 0.28;
+    float mastX = width * (hash11(seed + 71.0) - 0.5) * 0.45;
+    float mast = mcAABox(float2(x, y), float2(mastX - pixel * 0.55, height),
+                         float2(mastX + pixel * 0.55, height + mastHeight), pixel);
+    if (style == 0 && !landmark) mast *= 0.0;
+    float alpha = max(silhouette, max(max(roofBox, roofVent), mast));
+    if (alpha < 0.001) return float4(0.0);
+
+    float face = x / width + 0.5;
+    float sideAt = 0.70 + hash11(seed + 57.0) * 0.11;
+    float side = smoothstep(sideAt - pixel / width, sideAt + pixel / width, face);
+    float material = noise(float2(x * 81.0 + seed, y * 43.0));
+    float3 nightMaterial = mix(float3(0.008, 0.017, 0.027), float3(0.014, 0.030, 0.044), r);
+    nightMaterial *= (1.0 - side * 0.49) * (0.75 + material * 0.45);
+    float3 dayMaterial = mix(float3(0.075, 0.125, 0.165), float3(0.27, 0.255, 0.225), hash11(seed + 214.0));
+    if (style == 3 || style == 4) dayMaterial = float3(0.080, 0.145, 0.195);
+    float frontSun = 0.43 + 0.40 * max(0.0, elevation) + 0.12 * max(0.0, -sunX);
+    float sideSun = 0.26 + 0.72 * max(0.0, sunX);
+    float diffuse = mix(frontSun, sideSun, side);
+    float3 sunlight = mix(float3(0.64, 0.77, 0.90), mcSolarColor(hour), 0.48 + max(0.0, elevation) * 0.35);
+    dayMaterial *= (0.65 + material * 0.48) * (float3(0.28, 0.36, 0.44) + sunlight * diffuse);
+    float3 glass = mix(nightMaterial, dayMaterial, daylight);
+    glass += mix(float3(0.003, 0.008, 0.012), float3(0.010, 0.020, 0.030), daylight) * pow(1.0 - abs(face * 2.0 - 1.0), 5.0);
+
+    float spacingX = layer == 0 ? 0.0036 : layer == 1 ? 0.0047 : 0.0061;
+    float spacingY = layer == 0 ? 0.0049 : layer == 1 ? 0.0062 : 0.0071;
+    if (style == 3) spacingX *= 0.74;
+    float2 gridUV = float2(x + width * 0.5, y) / float2(spacingX, spacingY);
+    float2 grid = floor(gridUV);
+    float2 local = abs(fract(gridUV) - 0.5);
+    float2 aa = float2(pixel) / float2(spacingX, spacingY);
+    float2 aperture = float2(style == 3 ? 0.29 : 0.22, 0.24);
+    float2 windowEdge = 1.0 - smoothstep(aperture - aa * 0.45, aperture + aa * 0.65, local);
+    float window = windowEdge.x * windowEdge.y;
+    float3 address = float3(grid, seed);
+    float random = hash21(address.xy + address.z);
+    float room = hash21(float2(floor(grid.x * 0.5), grid.y) + seed + 61.0);
+    bool residential = hash11(seed + 48.0) < 0.57;
+    float occupied = mcRoomLightState(float2(floor(grid.x * 0.5), grid.y), seed, t, residential);
+    // Daylit rooms use daylight-responsive dimming. An unoccupied room has
+    // exactly zero emitted light; reflected daylight remains visible in its glass.
+    float daylightDim = mix(0.10 + room * 0.09, 1.0, 1.0 - daylight);
+    occupied *= daylightDim;
+    float reflectedCloud = noise(float2(face * 5.0 + r * 17.0, y * 18.0 + t * 0.002));
+    float3 paneDay = mix(float3(0.018, 0.052, 0.088), float3(0.18, 0.30, 0.39), reflectedCloud);
+    paneDay *= (0.64 + material * 0.42) * (1.0 - side * 0.34);
+    float glint = exp(-pow((face - (0.50 + sunX * 0.32)) / 0.12, 2.0));
+    paneDay += mcSolarColor(hour) * glint * max(0.0, elevation) * 0.14;
+    paneDay = mix(paneDay, float3(0.16, 0.17, 0.17) * diffuse, step(0.86, random) * 0.65);
+    glass = mix(glass, paneDay, window * daylight * 0.82);
+    float colorChoice = hash11(seed + 48.0);
+    float3 warm = mix(float3(0.77, 0.30, 0.067), float3(1.00, 0.72, 0.35), room);
+    float3 cool = mix(float3(0.10, 0.32, 0.56), float3(0.53, 0.77, 0.88), room);
+    float3 lamp = residential ? warm : mix(warm, cool, 0.52 + colorChoice * 0.39);
+    float emission = (0.32 + room * 0.82) * occupied;
+    float halo = exp(-dot(local / float2(0.46, 0.45), local / float2(0.46, 0.45)) * 2.5);
+    float3 lit = lamp * emission * (window + halo * 0.065) * (1.0 - side * 0.30);
+    float mullion = pow(max(0.0, 1.0 - abs(fract(gridUV.x) - 0.015) * 19.0), 5.0);
+    glass += float3(0.005, 0.010, 0.015) * mullion;
+    // Recessed floors and occasional unlit mechanical levels keep facades from
+    // becoming a solid checkerboard of lights.
+    float mechanical = step(0.978, hash11(grid.y * 0.97 + seed));
+    lit *= 1.0 - mechanical * 0.96;
+    float penthouse = smoothstep(height * 0.84, height * 0.96, y) * (1.0 - smoothstep(height * 0.96, height, y));
+    if (style == 2) lit += float3(0.20, 0.12, 0.055) * penthouse * window * occupied * 0.28;
+    float edgeLight = exp(-abs(face - sideAt) * width / max(pixel * 0.8, 0.0001));
+    glass += float3(0.011, 0.026, 0.037) * edgeLight;
+    float3 color = glass + lit * silhouette;
+    if (style == 4) {
+        float crown = exp(-abs(y - height * 0.92) * 1250.0) * silhouette;
+        color += float3(0.13, 0.34, 0.46) * crown * 0.55 * mcExteriorLight(hour, seed);
+    }
+    float beacon = exp(-dot(float2(x - mastX, y - height - mastHeight),
+                             float2(x - mastX, y - height - mastHeight)) / (pixel * pixel * 2.0));
+    color += float3(0.55, 0.035, 0.015) * beacon * (0.06 + 0.94 * (1.0 - smoothstep(0.06, 0.12, fract(t * 0.45 + seed))));
+
+    float atmosphere = layer == 0 ? 0.44 : layer == 1 ? 0.20 : 0.018;
+    float3 haze = mix(float3(0.023, 0.047, 0.066), float3(0.35, 0.48, 0.57), daylight);
+    haze = mix(haze, mcSolarColor(hour) * 0.26, exp(-abs(elevation) * 8.5) * 0.42);
+    color = mix(color, haze, atmosphere);
+    color *= 0.83 + l * 0.085;
+    return float4(color, alpha);
+}
+
+static float4 mcQuayside(float2 p, float t, constant NightUniforms &u) {
+    const float cell = 0.057;
+    float id = floor((p.x + 0.021) / cell);
+    float r = hash11(id + 423.7);
+    if (r < 0.27) return float4(0.0);
+    float pixel = 1.0 / max(u.resolution.y, 1.0);
+    float center = (id + 0.5) * cell - 0.021;
+    float width = cell * (0.61 + r * 0.32);
+    float roof = 0.256 + hash11(id + 95.0) * 0.040;
+    float2 q = p - float2(center, 0.248);
+    float mask = mcAABox(q, float2(-width * 0.5, 0.0), float2(width * 0.5, roof - 0.248), pixel);
+    if (mask < 0.001) return float4(0.0);
+    float hour = mcTimeOfDay(t);
+    float daylight = mcDaylight(hour);
+    float3 col = mix(float3(0.0038, 0.009, 0.014), float3(0.075, 0.079, 0.077), daylight);
+    col += mix(float3(0.003, 0.005, 0.006), float3(0.025, 0.021, 0.017), daylight) * noise(p * 441.0);
+    float2 uv = float2(q.x + width * 0.5, q.y) / float2(0.0053, 0.0065);
+    float2 grid = floor(uv), local = abs(fract(uv) - 0.5);
+    float2 aa = float2(pixel) / float2(0.0053, 0.0065);
+    float2 edge = 1.0 - smoothstep(float2(0.23, 0.19) - aa * 0.45, float2(0.23, 0.19) + aa * 0.65, local);
+    float populated = mcRoomLightState(float2(floor(grid.x * 0.5), grid.y), id * 13.4 + 611.0, t, r > 0.35);
+    col += float3(0.27, 0.12, 0.035) * edge.x * edge.y * populated * mix(0.65, 0.08, daylight);
+    col = mix(col, float3(0.035, 0.070, 0.090), edge.x * edge.y * daylight * 0.65);
+    float cornice = exp(-abs(p.y - roof + 0.002) * 1250.0);
+    col += float3(0.008, 0.017, 0.021) * cornice;
+    return float4(col, mask);
+}
+
+static float3 mcEnvironment(float2 p, float aspect, float t, constant NightUniforms &u) {
+    float hour = mcTimeOfDay(t);
+    float daylight = mcDaylight(hour);
+    float3 col = mcSky(p, aspect, t, u);
+    for (uint layer = 0; layer < 3; ++layer) {
+        float4 tower = mcTower(p, aspect, t, layer, u);
+        col = mix(col, tower.rgb, tower.a);
+    }
+    float4 waterfrontBuildings = mcQuayside(p, t, u);
+    col = mix(col, waterfrontBuildings.rgb, waterfrontBuildings.a);
+    // The waterfront promenade anchors the city in a continuous stretch of land.
+    float waterfront = 0.253 + 0.0025 * sin(p.x * 9.0) + 0.0018 * noise(float2(p.x * 48.0, 7.0));
+    if (p.y < waterfront) {
+        col = mix(float3(0.0035, 0.008, 0.012), float3(0.095, 0.11, 0.115), daylight);
+        float band = exp(-abs(p.y - waterfront + 0.004) * 1100.0);
+        col += mix(float3(0.030, 0.025, 0.018), float3(0.022, 0.025, 0.025), daylight) * band;
+    }
+    float grid = floor(p.x / 0.013);
+    float lampX = (grid + 0.5) * 0.013;
+    float lampY = 0.251 + 0.0025 * sin(lampX * 9.0);
+    float d = length((p - float2(lampX, lampY)) / float2(1.0, 0.70));
+    float lamp = exp(-d * d / 0.0000011);
+    float halo = exp(-d * 430.0) * 0.13;
+    col += float3(0.65, 0.31, 0.08) * (lamp + halo) * (0.5 + hash11(grid + 44.0) * 0.5) * mcExteriorLight(hour, grid + 44.0);
+    float pixel = 1.0 / max(u.resolution.y, 1.0);
+    for (uint car = 0; car < 3; ++car) {
+        float c = float(car);
+        float direction = car == 1 ? -1.0 : 1.0;
+        float carX = fmod(t * (0.009 + c * 0.002) * direction + c * 0.71 + aspect * 6.0,
+                         aspect + 0.12) - aspect * 0.5 - 0.06;
+        float carY = 0.2485 + 0.0025 * sin(carX * 9.0);
+        float2 distance = p - float2(carX, carY);
+        float headlight = exp(-dot(distance / float2(1.7, 0.7), distance / float2(1.7, 0.7)) / (pixel * pixel * 1.6));
+        col += (direction > 0.0 ? float3(0.24, 0.30, 0.31) : float3(0.30, 0.025, 0.010)) * headlight * mix(1.0, 0.17, daylight);
+    }
+    return col;
+}
+
+static float3 modernCityScene(float2 p, float aspect, float t, constant NightUniforms &u) {
+    const float waterline = 0.243;
+    if (p.y >= waterline) return mcEnvironment(p, aspect, t, u);
+
+    float hour = mcTimeOfDay(t);
+    float daylight = mcDaylight(hour);
+    float darkness = mcDarkness(hour);
+    float depth = saturate((waterline - p.y) / waterline);
+    float waveA = sin(p.y * 217.0 + sin(p.x * 10.0 + t * 0.07) * 1.8 - t * 0.72);
+    float waveB = sin(p.y * 537.0 + p.x * 37.0 + t * 0.93);
+    float chop = noise(float2(p.x * 81.0 + t * 0.02, p.y * 467.0 - t * 0.23));
+    float2 reflected = float2(p.x + (waveA + waveB * 0.40 + chop - 0.5) * (0.0008 + depth * 0.008),
+                              waterline + depth * 0.49 + (waveA * 0.005 + waveB * 0.002 + (chop - 0.5) * 0.012) * depth);
+    float3 reflection = mcEnvironment(reflected, aspect, t, u);
+    float3 water = mix(float3(0.0027, 0.009, 0.016), float3(0.025, 0.095, 0.13), daylight);
+    water = mix(water, mcSolarColor(hour) * float3(0.065, 0.045, 0.025), exp(-abs(mcSolarElevation(hour)) * 8.5) * 0.55);
+    float fresnel = mix(0.68, 0.26, pow(depth, 0.65));
+    float breakup = 0.65 + chop * 0.45;
+    float3 col = water + reflection * fresnel * breakup;
+    float wave = pow(max(0.0, sin(p.y * 887.0 + sin(p.x * 42.0 + t * 0.17) * 2.0 - t * 1.28)), 20.0);
+    wave *= smoothstep(0.30, 0.80, chop);
+    float moonPath = exp(-pow((p.x - mcMoonPosition(hour, aspect).x) / (0.014 + depth * 0.13), 2.0));
+    float sunPath = exp(-pow((p.x - mcSunPosition(hour, aspect).x) / (0.012 + depth * 0.15), 2.0));
+    col += float3(0.10, 0.19, 0.25) * wave * moonPath * depth * darkness;
+    col += mcSolarColor(hour) * wave * sunPath * (0.32 + depth * 0.75) * smoothstep(-0.035, 0.04, mcSolarElevation(hour));
+    col += mix(float3(0.007, 0.018, 0.025), float3(0.030, 0.082, 0.10), daylight) * pow(max(0.0, waveA), 15.0) * depth * chop;
+    // Slowly crossing navigation lights add a human scale without drawing
+    // attention away from the skyline. The wake consists of fine silver ripples.
+    float boatX = fmod(t * 0.0016 + aspect * 0.71, aspect + 0.20) - aspect * 0.5 - 0.10;
+    float2 boat = p - float2(boatX, 0.105);
+    float pixel = 1.0 / max(u.resolution.y, 1.0);
+    float hull = mcAABox(boat, float2(-0.010, -0.002), float2(0.008, 0.001), pixel);
+    col = mix(col, mix(float3(0.002, 0.005, 0.008), float3(0.075, 0.095, 0.10), daylight), hull);
+    col += float3(0.36, 0.48, 0.40) * exp(-dot(boat - float2(0.003, 0.003), boat - float2(0.003, 0.003)) / (pixel * pixel * 1.3)) * mix(1.0, 0.20, daylight);
+    col += float3(0.4, 0.055, 0.012) * exp(-dot(boat + float2(0.006, -0.002), boat + float2(0.006, -0.002)) / (pixel * pixel)) * mix(1.0, 0.20, daylight);
+    return col;
+}

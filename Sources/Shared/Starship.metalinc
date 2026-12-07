@@ -1,0 +1,610 @@
+// Original procedural geometry, with separate section profiles constrained by
+// Probert's top/side/front drawings and the original six-foot ILM miniature.
+// Bow is -z, dorsal is +y. All dimensions use the saucer's three-unit beam.
+constant float2 kSSSaucerRadii=float2(1.50,1.245);
+constant float kSSSaucerCenterZ=-0.650;
+constant float kSSRimY=0.180;
+constant float kSSNacelleX=0.790;
+constant float kSSNacelleY=-0.012;
+constant float kSSNacelleFore=0.580;
+constant float kSSNacelleAft=2.230;
+constant float3 kSSDeflectorCenter=float3(0,-0.300,0.205);
+constant float2 kSSDeflectorRadii=float2(0.250,0.085);
+constant float2 kSSDishRadii=float2(0.177,0.063);
+constant float kSSDeflectorDepth=0.105;
+constant float3 kSSImpulseCenter=float3(0.610,0.205,0.485);
+
+struct SSIntersection { float distance; float3 position; float3 normal; uint material; };
+
+// 90-second repeating optical sequence, in scene time (Motion scales it).
+// 0 cruise[0,60), 1 charge[60,64), 2 elongate[64,64.8),
+// 3 flash/snap[64.8,66), 4 travel[66,82), 5 decelerate/return[82,90).
+static float ssWarpCycle(float t) { return fmod(max(0.0,t),90.0); }
+static uint ssWarpPhase(float t) {
+    float c=ssWarpCycle(t);
+    return c<60.0?0u:c<64.0?1u:c<64.8?2u:c<66.0?3u:c<82.0?4u:5u;
+}
+static float ssWarpTravel(float c) { return smoothstep(64.5,66.0,c)*(1.0-smoothstep(82.0,88.0,c)); }
+
+// station coordinate; three independent dimensions. Cubic Hermite interpolation
+// keeps shoulder and leading-edge tangents continuous instead of joining cones.
+static float3 ssProfile8(float coordinate,constant float4 *p) {
+    float t=clamp(coordinate,p[0].x,p[7].x);
+    uint i=t>=p[4].x?4u:0u;
+    if(t>=p[min(i+2u,7u)].x) i+=2u;
+    if(t>=p[min(i+1u,7u)].x) i+=1u;
+    i=min(i,6u);
+    float4 a=p[i],b=p[i+1u],previous=p[i==0u?0u:i-1u],next=p[min(i+2u,7u)];
+    float span=b.x-a.x,u=saturate((t-a.x)/span),u2=u*u,u3=u2*u;
+    float3 m0=(b.yzw-previous.yzw)/max(0.0001,b.x-previous.x);
+    float3 m1=(next.yzw-a.yzw)/max(0.0001,next.x-a.x);
+    return (2.0*u3-3.0*u2+1.0)*a.yzw+(u3-2.0*u2+u)*span*m0
+          +(-2.0*u3+3.0*u2)*b.yzw+(u3-u2)*span*m1;
+}
+constant float4 kSSSaucerSections[8]={
+    float4(0.000,0.386,0.050,0),float4(0.180,0.384,0.052,0),
+    float4(0.420,0.363,0.065,0),float4(0.680,0.322,0.088,0),
+    float4(0.820,0.271,0.119,0),float4(0.940,0.210,0.153,0),
+    float4(0.985,0.197,0.162,0),float4(1.000,0.190,0.170,0)
+};
+// z, half beam, dorsal surface, ventral surface. The deeper forward almond
+// shoulder and the raised stern are asymmetric; this is not a flat lozenge.
+constant float4 kSSStardriveSections[8]={
+    float4(0.240,0.360,-0.190,-0.390),float4(0.400,0.425,-0.135,-0.440),
+    float4(0.620,0.445,-0.130,-0.455),float4(0.900,0.430,-0.140,-0.448),
+    float4(1.120,0.400,-0.155,-0.410),float4(1.480,0.335,-0.175,-0.325),
+    float4(1.880,0.240,-0.195,-0.265),float4(2.050,0.060,-0.230,-0.250)
+};
+// y, half beam, leading z, trailing z: a broad spatulated contact, narrow
+// hourglass throat and flared foot. Hidden upper contact is intentionally much
+// broader than the front-visible throat, as on the separated filming miniature.
+constant float4 kSSNeckSections[8]={
+    float4(-0.380,0.440,0.358,1.440),float4(-0.250,0.315,0.242,1.290),
+    float4(-0.160,0.170,0.198,1.100),float4(-0.100,0.115,0.170,0.980),
+    float4(-0.020,0.145,0.140,0.870),float4(0.040,0.200,0.080,0.790),
+    float4(0.120,0.360,0.005,0.690),float4(0.225,0.550,-0.085,0.445)
+};
+// z, half beam, half height, center y. Front hood/collar, long flatter main
+// casing and curved aft closure have distinct sections rather than capsule ends.
+constant float4 kSSNacelleSections[8]={
+    float4(0.580,0.005,0.005,-0.012),float4(0.675,0.122,0.080,-0.012),
+    float4(0.800,0.148,0.086,-0.010),float4(1.020,0.151,0.073,-0.012),
+    float4(1.420,0.157,0.068,-0.017),float4(1.870,0.151,0.064,-0.020),
+    float4(2.125,0.132,0.052,-0.022),float4(2.230,0.005,0.005,-0.023)
+};
+static float2 ssSaucerUV(float3 p) { return float2(p.x,(p.z-kSSSaucerCenterZ))/kSSSaucerRadii; }
+static float2 ssSaucerHeights(float radius) { return ssProfile8(radius,kSSSaucerSections).xy; }
+static float ssEllipsoidDistance(float3 p,float3 radius) {
+    float k0=length(p/radius),k1=length(p/(radius*radius));
+    return k0*(k0-1.0)/max(k1,0.0001);
+}
+static float ssSmoothUnion(float a,float b,float radius) {
+    float h=saturate(0.5+0.5*(b-a)/radius);
+    return mix(b,a,h)-radius*h*(1.0-h);
+}
+static float ssBoxDistance2(float2 p,float2 halfSize) {
+    float2 q=abs(p)-halfSize;
+    return length(max(q,0.0))+min(max(q.x,q.y),0.0);
+}
+static float ssAlmond(float2 p,float2 radii) {
+    float circle=(radii.x*radii.x+radii.y*radii.y)/(2.0*radii.y);
+    float offset=circle-radii.y;
+    return max(length(p+float2(0,offset)),length(p-float2(0,offset)))-circle;
+}
+static float2 ssSaucerMap(float3 p) {
+    float2 uv=ssSaucerUV(p);float r=length(uv);
+    float2 height=ssSaucerHeights(r);
+    float aft=kSSSaucerCenterZ+kSSSaucerRadii.y-0.075*exp(-pow(p.x/0.48,4.0));
+    float plan=max((r-1.0)*min(kSSSaucerRadii.x,kSSSaucerRadii.y),p.z-aft);
+    float hull=max(plan,max(p.y-height.x,height.y-p.y))*0.73;
+    float material=r>0.985?1.0:0.0;
+    // Keyhole deckhouse: forward bulb, concave stem and slightly flared aft
+    // shuttlebay. Its edge grows out of the terrace without pancake collars.
+    float2 q=float2(p.x,p.z+0.640);
+    float bulb=(length(q/float2(0.320,0.270))-1.0)*0.270;
+    float stemWidth=0.128+smoothstep(-0.08,0.16,p.z)*0.030;
+    float stem=ssBoxDistance2(float2(p.x,p.z+0.115),float2(stemWidth,0.290))-0.010;
+    float foot=ssSmoothUnion(bulb,stem,0.055);
+    float raise=0.010*smoothstep(0.0,0.045,-foot);
+    float deck=max(foot,max(p.y-(height.x+raise),height.x-0.018-p.y));
+    float blended=ssSmoothUnion(hull,deck,0.009);
+    if(deck<hull) material=2.0;
+    hull=blended;
+    // Small upper pod has a teardrop plan, with the separate circular cap at
+    // the measured -0.51 z station. Both are low and blended into the deckhouse.
+    float podZ=clamp(p.z,-0.725,-0.415);
+    float podU=(podZ+0.725)/0.310;
+    float podWidth=max(0.002,0.101*sin(podU*M_PI_F)*(0.72+0.28*podU));
+    float podPlan=max(abs(p.x)-podWidth,abs(p.z+0.570)-0.155);
+    float podBase=height.x+raise;
+    float pod=max(podPlan,max(p.y-(podBase+0.016),podBase-0.012-p.y))*0.80-0.002;
+    if(pod<hull) material=2.0;
+    hull=ssSmoothUnion(hull,pod,0.006);
+    float cap=ssEllipsoidDistance(p-float3(0,0.414,-0.510),float3(0.045,0.006,0.046));
+    if(cap<hull) {hull=cap;material=2.0;}
+    // Recessed aft doors are an actual shallow face, not another floating oval.
+    float bay=ssBoxDistance2(float2(p.x,p.y-0.337),float2(0.136,0.014));
+    bay=max(bay,abs(p.z-0.174)-0.006);
+    if(bay<hull) {hull=bay;material=9.0;}
+    for(int side=-1;side<=1;side+=2) {
+        float3 q=p-float3(float(side)*kSSImpulseCenter.x,kSSImpulseCenter.y,kSSImpulseCenter.z);
+        float impulse=ssEllipsoidDistance(q,float3(0.102,0.020,0.018));
+        if(impulse<hull) {hull=impulse;material=12.0;}
+    }
+    return float2(hull,material);
+}
+static float2 ssBodyMap(float3 p) {
+    float3 section=ssProfile8(p.z,kSSStardriveSections);
+    float halfWidth=max(section.x,0.005),top=section.y,bottom=section.z;
+    float middle=(top+bottom)*0.5;
+    float halfHeight=p.y>middle?top-middle:middle-bottom;
+    float2 q=float2(p.x/halfWidth,(p.y-middle)/max(halfHeight,0.004));
+    float exponent=2.05+smoothstep(0.40,1.50,p.z)*0.30;
+    float body=(pow(pow(abs(q.x),exponent)+pow(abs(q.y),exponent),1.0/exponent)-1.0)*min(halfWidth,halfHeight)*0.66;
+    body=max(body,max(kSSStardriveSections[0].x-p.z,p.z-kSSStardriveSections[7].x));
+    float bowZ=0.255+0.075*pow(p.x/0.430,2.0)+0.080*pow((p.y+0.300)/0.160,2.0);
+    body=max(body,(bowZ-p.z)*0.66);
+    float material=3.0;
+    float3 neck=ssProfile8(p.y,kSSNeckSections);
+    float halfChord=max(0.004,(neck.z-neck.y)*0.5),center=(neck.z+neck.y)*0.5;
+    float2 nq=float2(p.x/max(neck.x,0.004),(p.z-center)/halfChord);
+    float neckShape=(length(nq)-1.0)*min(max(neck.x,0.004),halfChord)*0.64;
+    neckShape=max(neckShape,max(kSSNeckSections[0].x-p.y,p.y-kSSNeckSections[7].x));
+    float hull=ssSmoothUnion(body,neckShape,0.055);
+    if(neckShape<body) material=3.0;
+    float eyeXY=ssAlmond(p.xy-kSSDeflectorCenter.xy,kSSDeflectorRadii);
+    float eye=max(eyeXY,abs(p.z-kSSDeflectorCenter.z)-kSSDeflectorDepth);
+    if(-eye>hull) material=10.0;
+    hull=max(hull,-eye);
+    // Thick shoulder roots turn down gently, then roll up into the inner lower
+    // nacelle chine. Leading/trailing chord and thickness vary across the span.
+    float x=abs(p.x),wingU=saturate((x-0.25)/(kSSNacelleX-0.25));
+    float curve=wingU*wingU*(3.0-2.0*wingU);
+    float wingY=-0.270-sin(wingU*M_PI_F)*0.042+pow(wingU,3.5)*0.235;
+    float leading=1.330+curve*0.390,trailing=2.040-curve*0.040;
+    float chord=max(0.05,(trailing-leading)*0.5),zc=(leading+trailing)*0.5;
+    float relativeZ=(p.z-zc)/chord;
+    float wingThickness=mix(0.042,0.032,wingU)*(1.0-0.60*min(1.0,relativeZ*relativeZ));
+    float3 wq=float3(abs(p.z-zc)-chord,abs(p.y-wingY)-wingThickness,abs(x-kSSNacelleX*0.5)-kSSNacelleX*0.5);
+    float wing=(length(max(wq,0.0))+min(max(wq.x,max(wq.y,wq.z)),0.0))*0.60-0.009;
+    if(wing<hull) material=5.0;
+    hull=ssSmoothUnion(hull,wing,0.030);
+    float3 nc=ssProfile8(p.z,kSSNacelleSections);
+    if(p.z<kSSNacelleSections[1].x) {
+        float cap=sqrt(max(0.0005,1.0-pow((p.z-kSSNacelleSections[1].x)/(kSSNacelleSections[1].x-kSSNacelleFore),2.0)));
+        nc.xy=kSSNacelleSections[1].yz*cap;
+    } else if(p.z>kSSNacelleSections[6].x) {
+        float cap=sqrt(max(0.0005,1.0-pow((p.z-kSSNacelleSections[6].x)/(kSSNacelleAft-kSSNacelleSections[6].x),2.0)));
+        nc.xy=kSSNacelleSections[6].yz*cap;
+    }
+    float xn=(x-kSSNacelleX)/max(0.004,nc.x);
+    float collectorBlend=1.0-smoothstep(kSSNacelleFore+0.12,kSSNacelleFore+0.30,p.z);
+    // The forward lens is a flattened kidney, with a subtle middle pinch.
+    float pinch=1.0-collectorBlend*0.17*(1.0-smoothstep(0.05,0.56,abs(xn)));
+    float yn=(p.y-nc.z)/max(0.004,nc.y*pinch);
+    float nPower=3.10;
+    float nacelle=(pow(pow(abs(xn),nPower)+pow(abs(yn),nPower),1.0/nPower)-1.0)*min(max(nc.x,0.004),max(nc.y,0.004))*0.72;
+    nacelle=max(nacelle,max(kSSNacelleFore-p.z,p.z-kSSNacelleAft));
+    if(nacelle<hull){hull=nacelle;material=p.z<kSSNacelleFore+0.215 && p.y<nc.z+nc.y*0.57?7.0:6.0;}
+    // Hood and collar are changes in casing volume, not just painted bands.
+    float collarZ=kSSNacelleFore+0.226;
+    float collar=ssEllipsoidDistance(float3(x-kSSNacelleX,p.y-kSSNacelleY,p.z-collarZ),float3(0.153,0.090,0.032));
+    if(collar<hull){hull=collar;material=6.0;}
+    float dish=ssEllipsoidDistance(p-float3(kSSDeflectorCenter.xy,kSSDeflectorCenter.z+kSSDeflectorDepth-0.004),float3(kSSDishRadii,0.006));
+    if(dish<hull){hull=dish;material=8.0;}
+    return float2(hull,material);
+}
+static void ssMarchRegion(float3 ro,float3 rd,float3 lower,float3 upper,bool primary,thread SSIntersection &hit) {
+    float3 inv=1.0/(rd+float3(0.0000001));
+    float3 a=(lower-ro)*inv,b=(upper-ro)*inv;
+    float3 near=min(a,b),far=max(a,b);
+    float distance=max(0.002,max(near.x,max(near.y,near.z)));
+    float limit=min(hit.distance,min(far.x,min(far.y,far.z)));
+    for(int i=0;i<104 && distance<limit;++i) {
+        float3 p=ro+rd*distance;
+        float2 shape=primary?ssSaucerMap(p):ssBodyMap(p);
+        if(shape.x<0.0006) {
+            const float e=0.0007;
+            float3 ex=float3(e,0,0),ey=float3(0,e,0),ez=float3(0,0,e);
+            float3 n=primary?float3(ssSaucerMap(p+ex).x-ssSaucerMap(p-ex).x,ssSaucerMap(p+ey).x-ssSaucerMap(p-ey).x,ssSaucerMap(p+ez).x-ssSaucerMap(p-ez).x)
+                            :float3(ssBodyMap(p+ex).x-ssBodyMap(p-ex).x,ssBodyMap(p+ey).x-ssBodyMap(p-ey).x,ssBodyMap(p+ez).x-ssBodyMap(p-ez).x);
+            hit.distance=distance;hit.position=p;hit.normal=normalize(n);hit.material=uint(shape.y+0.1);break;
+        }
+        distance+=max(shape.x,0.0006);
+    }
+}
+static SSIntersection ssTrace(float3 ro,float3 rd) {
+    SSIntersection hit;hit.distance=1000.0;hit.position=0.0;hit.normal=float3(0,1,0);hit.material=0;
+    ssMarchRegion(ro,rd,float3(-1.515,0.025,-1.910),float3(1.515,0.435,0.625),true,hit);
+    ssMarchRegion(ro,rd,float3(-1.05,-0.485,-0.12),float3(1.05,0.235,2.245),false,hit);
+    return hit;
+}
+
+static float ssLine(float coordinate, float width) {
+    float distance = abs(fract(coordinate + 0.5) - 0.5);
+    float aa = max(fwidth(coordinate), 0.001);
+    return 1.0 - smoothstep(width - aa * 0.5, width + aa * 0.5, distance);
+}
+
+static float ssWindows(float2 uv, float seed) {
+    float2 cell = floor(uv);
+    float2 local = fract(uv);
+    float2 aa = max(fwidth(uv), float2(0.015));
+    float opening = smoothstep(0.17 - aa.x, 0.17 + aa.x, local.x)
+                  * (1.0 - smoothstep(0.68 - aa.x, 0.68 + aa.x, local.x))
+                  * smoothstep(0.36 - aa.y, 0.36 + aa.y, local.y)
+                  * (1.0 - smoothstep(0.62 - aa.y, 0.62 + aa.y, local.y));
+    return opening * step(0.34, hash21(cell + seed)) * (0.55 + hash21(cell + seed + 42.7) * 0.45);
+}
+
+// A repeated stepped paint mask, not a field of unrelated square tiles.  The
+// elongated, staggered L/T shapes follow curved deck bands on the saucer and
+// longitudinal plating on the stardrive. Fine boundaries remain paint seams.
+static float ssBox2(float2 p, float2 halfSize) {
+    float2 q=abs(p)-halfSize;
+    return length(max(q,0.0))+min(max(q.x,q.y),0.0);
+}
+static float3 ssAztec(float2 uv) {
+    uv.x+=floor(uv.y)*0.43;
+    float2 tile=floor(uv), q=fract(uv);
+    if(fmod(tile.x+tile.y,2.0)>0.5) q.x=1.0-q.x;
+    if(fmod(tile.x+floor(tile.y*0.5),3.0)>1.5) q.y=1.0-q.y;
+    float a=ssBox2(q-float2(0.255,0.30),float2(0.205,0.23));
+    float b=ssBox2(q-float2(0.53,0.59),float2(0.19,0.34));
+    float c=ssBox2(q-float2(0.79,0.77),float2(0.17,0.16));
+    float d=min(a,min(b,c));
+    float aa=max(max(fwidth(uv.x),fwidth(uv.y))*0.75,0.001);
+    float paint=1.0-smoothstep(-aa,aa,d);
+    float edge=1.0-smoothstep(aa*0.2,aa*1.6+0.005,abs(d));
+    float inset=ssBox2(q-float2(0.80,0.29),float2(0.12,0.13));
+    float secondary=(1.0-smoothstep(-aa,aa,inset))*0.30;
+    float satin=0.5+0.5*sin((tile.x+tile.y*1.9)*1.7);
+    return float3(saturate(paint*0.82+secondary),edge,satin);
+}
+static float ssMaskBox(float2 p,float2 halfSize,float radius) {
+    float d=ssBox2(p,halfSize-radius)-radius;
+    float aa=max(fwidth(d),0.00015);
+    return 1.0-smoothstep(-aa,aa,d);
+}
+
+// Film-model ports are narrow elongated apertures, usually in groups of two to
+// four. Return aperture, illumination choice, and cool/warm temperature.
+static float3 ssPortRow(float angle,float radius,float row,float count,float seed) {
+    float angular=angle*count;
+    float cell=floor(angular), local=fract(angular)-0.5;
+    float group=floor(cell/6.0), groupIndex=cell-group*6.0;
+    float groupSize=2.0+floor(hash11(group+seed)*3.0);
+    float2 q=float2(local*(2.0*M_PI_F*max(radius,0.1)*1.30/count), (radius-row)*kSSSaucerRadii.y);
+    float opening=ssMaskBox(q,float2(0.0021,0.0105),0.0016)*(1.0-step(groupSize,groupIndex));
+    float occupant=step(0.47,hash11(group+seed+17.4));
+    float warmth=smoothstep(0.80,0.98,hash11(group+seed+81.8));
+    return float3(opening,opening*occupant,opening*warmth);
+}
+static float3 ssHullPaint(float3 aztec) {
+    // Pale blue base / pale green accent, restrained for the six-foot model's
+    // graded television appearance. This is not a claim of calibrated paint RGB.
+    float3 blue=float3(0.485,0.535,0.555);
+    float3 green=float3(0.485,0.535,0.475);
+    return mix(blue,green,aztec.x*0.80)*(1.0-aztec.y*0.045);
+}
+static float ssShadowDistance(float3 p) { return min(ssSaucerMap(p).x,ssBodyMap(p).x); }
+static float ssSoftShadow(float3 p,float3 normal,float3 direction) {
+    float shade=1.0, distance=0.025;
+    float3 origin=p+normal*0.010;
+    for(int i=0;i<26 && distance<3.2 && shade>0.10;++i) {
+        float d=ssShadowDistance(origin+direction*distance);
+        shade=min(shade,9.0*max(d,0.0)/distance);
+        distance+=clamp(d,0.016,0.22);
+    }
+    return mix(0.18,1.0,saturate(shade));
+}
+
+static float3 ssRegistryCoverage(float2 uv,float row,texture2d<float> atlas,sampler atlasSampler) {
+    float2 atlasUV=float2(uv.x,(row+uv.y)*0.25);
+    float2 gradientX=dfdx(atlasUV),gradientY=dfdy(atlasUV);
+    if(any(uv<0.0)||any(uv>1.0)) return 0.0;
+    return atlas.sample(atlasSampler,atlasUV,gradient2d(gradientX,gradientY)).rgb;
+}
+static float3 ssRegistryPaint(float3 base,float3 coverage) {
+    float total=saturate(coverage.r+coverage.g+coverage.b);
+    return base*(1.0-total)+float3(0.0085,0.0120,0.0270)*coverage.r
+         +float3(0.235,0.025,0.018)*coverage.g+float3(0.66,0.69,0.63)*coverage.b;
+}
+
+static float3 ssSurface(SSIntersection hit, float3 viewDirection, float t,
+                        texture2d<float> registryAtlas, sampler registrySampler) {
+    float3 p=hit.position,n=hit.normal;
+    float3 aztec=ssAztec(float2(p.z*8.0,p.y*15.0));
+    float3 base=ssHullPaint(aztec), emission=0.0;
+    float roughness=mix(0.40,0.28,aztec.x)+aztec.z*0.025;
+    float normalY=abs(n.y);
+    if(hit.material<=2) {
+        float2 saucer=ssSaucerUV(p);
+        float radius=length(saucer);
+        float angle=atan2(saucer.x,-saucer.y)/(2.0*M_PI_F);
+        aztec=ssAztec(float2(angle*84.0,radius*23.0));
+        base=ssHullPaint(aztec);
+        roughness=mix(0.42,0.29,aztec.x)+aztec.z*0.025;
+        // Only sparse major deck seams; the former dark polar wire grid is gone.
+        float seam=ssLine(radius*9.0,0.008)*0.045;
+        base*=1.0-seam;
+        float array=(1.0-smoothstep(0.008,0.012,abs(radius-0.846)))
+                    *smoothstep(0.030,0.053,abs(angle))*step(0.25,normalY);
+        float outerArray=(1.0-smoothstep(0.002,0.005,abs(radius-0.956)))*step(0.25,normalY);
+        base=mix(base,float3(0.22,0.205,0.17),array*0.92+outerArray*0.36);
+        roughness=mix(roughness,0.55,array);
+        float3 ports=0.0;
+        ports+=ssPortRow(angle,radius,0.352,62.0,21.3);
+        ports+=ssPortRow(angle,radius,0.478,88.0,37.4);
+        ports+=ssPortRow(angle,radius,0.622,112.0,53.2);
+        ports+=ssPortRow(angle,radius,0.754,138.0,89.6);
+        ports+=ssPortRow(angle,radius,0.934,176.0,131.9);
+        // Fore-saucer graphics occupy a clean band between the window ranks.
+        float registryClear=1.0-smoothstep(0.080,0.105,abs(angle));
+        registryClear*=smoothstep(0.50,0.53,radius)*(1.0-smoothstep(0.73,0.77,radius));
+        ports.xy*=1.0-registryClear;
+        base=mix(base,float3(0.014,0.021,0.028),saturate(ports.x));
+        emission+=mix(float3(0.91,0.96,1.0),float3(1.0,0.90,0.74),saturate(ports.z/max(ports.x,0.0001)))*ports.y*0.70;
+        // Escape pods are solid cream/tan hatches with hairline rims, not lights.
+        float pod=0.0,podRim=0.0;
+        for(int band=0;band<2;++band) {
+            float row=band==0?0.435:0.900;
+            float count=band==0?56.0:116.0;
+            float cell=floor(angle*count), local=fract(angle*count)-0.5;
+            float2 q=float2(local*(2.0*M_PI_F*row*1.30/count),(radius-row)*kSSSaucerRadii.y);
+            float occupied=1.0-step(4.0,fmod(cell+float(band)*3.0,7.0));
+            float outline=ssMaskBox(q,float2(0.0095,0.0070),0.0015)*occupied;
+            float inset=ssMaskBox(q,float2(0.0084,0.0059),0.0011)*occupied;
+            pod=max(pod,inset);podRim=max(podRim,outline-inset);
+        }
+        base=mix(base,float3(0.36,0.35,0.285),podRim*0.85);
+        base=mix(base,float3(0.67,0.63,0.48),pod*0.75);
+        // A pair of pale transporter pads, aligned with the fore-saucer axis.
+        float pad=ssMaskBox(float2(abs(p.x)-0.125,p.z-(kSSSaucerCenterZ-kSSSaucerRadii.y*0.775)),float2(0.071,0.023),0.004)*step(0.4,n.y);
+        base=mix(base,float3(0.69,0.62,0.40),pad*0.70);
+        if(hit.material==1) {
+            base=ssHullPaint(ssAztec(float2(angle*150.0,p.y*70.0)))*0.93;
+            float rimPorts=ssWindows(float2(angle*230.0,(p.y-0.13)*72.0),14.8);
+            base=mix(base,float3(0.012,0.02,0.027),rimPorts);
+            emission=mix(float3(0.87,0.94,1.0),float3(1.0,0.90,0.74),smoothstep(0.80,0.98,hash11(floor(angle*38.0)+8.4)))*rimPorts*0.48;
+        }
+        if(hit.material==2) {
+            base=ssHullPaint(ssAztec(p.xz*float2(25.0,20.0)))*0.97;
+            float ports=ssWindows(float2(atan2(p.x,p.z+0.52)*19.0,p.y*150.0),31.0)*(1.0-normalY);
+            base=mix(base,float3(0.012,0.019,0.024),ports);
+            emission=float3(0.79,0.87,0.96)*ports*0.46;
+        }
+    } else if(hit.material==3 || hit.material==5 || hit.material==11) {
+        float2 plating=normalY>0.55?float2(p.z*11.0,p.x*17.0):float2(p.z*11.0,p.y*22.0);
+        aztec=ssAztec(plating);base=ssHullPaint(aztec);
+        roughness=mix(0.44,0.30,aztec.x)+aztec.z*0.025;
+        float2 deckCoordinates=float2(p.z*51.0,p.y*38.0);
+        float windows=ssWindows(deckCoordinates,6.3);
+        windows*=step(0.57,hash21(floor(deckCoordinates/float2(4.0,1.0))+83.2));
+        windows*=smoothstep(0.36,0.69,abs(n.x))*smoothstep(-0.59,-0.22,p.y);
+        base=mix(base,float3(0.011,0.017,0.024),windows);
+        emission=mix(float3(0.88,0.94,1.0),float3(1.0,0.89,0.73),smoothstep(0.80,0.98,hash21(floor(deckCoordinates/float2(4.0,1.0))+9.1)))*windows*0.41;
+        if(hit.material==5) emission=0.0;
+    } else if(hit.material==6) {
+        float x=abs(p.x)-kSSNacelleX;
+        float localZ=p.z-kSSNacelleFore+0.240;
+        aztec=ssAztec(float2(localZ*10.0,x*23.0));base=ssHullPaint(aztec);
+        roughness=mix(0.40,0.27,aztec.x);
+        float lengthMask=smoothstep(0.39,0.47,localZ)*(1.0-smoothstep(1.78,1.89,localZ));
+        float grille=smoothstep(0.35,0.72,abs(n.x))*(1.0-smoothstep(0.017,0.032,abs(p.y-kSSNacelleY)))*lengthMask;
+        float resolved=1.0-smoothstep(1.0,3.0,fwidth(localZ*480.0));
+        float rib=mix(0.38,0.12+0.88*pow(0.5+0.5*cos(localZ*480.0),3.0),resolved);
+        float pulse=0.97+0.03*sin(localZ*8.0-t*0.62);
+        base=mix(base,float3(0.009,0.022,0.042),grille);
+        emission=float3(0.012,0.20,0.72)*grille*rib*pulse;
+        float collar=smoothstep(0.400,0.411,localZ)*(1.0-smoothstep(0.457,0.468,localZ));
+        base=mix(base,float3(0.34,0.27,0.175)*(0.78+0.22*ssLine(localZ*180.0,0.20)),collar);
+        float lineDistance=min(abs(x-0.016),abs(x+0.016));
+        float marking=smoothstep(0.61,0.64,localZ)*(1.0-smoothstep(1.58,1.63,localZ))
+                      *(1.0-smoothstep(0.0016,0.0031,lineDistance));
+        float arrowWidth=max(0.0,(localZ-0.493)*0.30);
+        float arrow=smoothstep(0.491,0.496,localZ)*(1.0-smoothstep(0.618,0.622,localZ))
+                   *(1.0-smoothstep(arrowWidth-0.001,arrowWidth+0.001,abs(x)));
+        float notch=smoothstep(0.571,0.576,localZ)*(1.0-smoothstep(max(0.0,localZ-0.572)*0.40-0.001,max(0.0,localZ-0.572)*0.40+0.001,abs(x)));
+        marking=max(marking,arrow*(1.0-notch))*smoothstep(0.7,0.9,n.y);
+        base=mix(base,float3(0.17,0.037,0.031),marking*0.86);
+    } else if(hit.material==7) {
+        float2 q=float2((abs(p.x)-kSSNacelleX)/0.13,(p.y-kSSNacelleY)/0.067);
+        base=float3(0.16,0.022,0.012);roughness=0.22;
+        float inner=0.68+0.20*exp(-dot(q,q)*1.2)+0.035*sin(length(q)*18.0-t*0.5);
+        emission=float3(0.94,0.045,0.012)*inner;
+    } else if(hit.material==8) {
+        float2 q=(p.xy-kSSDeflectorCenter.xy)/kSSDishRadii;
+        float radius=length(q), rings=0.82+0.18*cos(radius*82.0);
+        base=float3(0.02,0.065,0.10);roughness=0.22;
+        emission=float3(0.018,0.33,0.94)*rings*(0.67+0.28*exp(-radius*3.0));
+    } else if(hit.material==10) {
+        base=float3(0.25,0.225,0.16);roughness=0.36;
+        float2 q=(p.xy-kSSDeflectorCenter.xy)/kSSDeflectorRadii;
+        base*=0.78+0.22*ssLine(length(q)*18.0,0.20);
+    } else if(hit.material==12) {
+        base=float3(0.08,0.025,0.019);roughness=0.35;
+        emission=float3(0.48,0.026,0.009)*(0.80+0.20*cos(p.x*460.0));
+    } else {
+        base=float3(0.10,0.12,0.125);roughness=0.48;
+        base*=1.0-ssLine(p.y*125.0,0.15)*0.32;
+        emission=float3(0.52,0.65,0.81)*ssWindows(float2(p.x*73.0,p.y*83.0),91.3)*0.25;
+    }
+    // Physical hull graphics: dorsal glyph tops face the bridge; ventral
+    // glyph tops face the outer rim. Their orientation follows the hull, never
+    // the camera. RGB are disjoint ink/outline/keyline coverage masks.
+    if(hit.material==0) {
+        float2 saucer=ssSaucerUV(p);
+        float radius=length(saucer),theta=atan2(saucer.x,-saucer.y);
+        float2 mainUV=float2(0.5-theta/1.12,(radius-0.6075)/0.115);
+        if(n.y<0.0) mainUV.y=1.0-mainUV.y;
+        float3 coverage=ssRegistryCoverage(mainUV,0.0,registryAtlas,registrySampler);
+        if(n.y>0.0) {
+            float2 nameUV=float2(0.5-theta/1.04,(radius-0.5345)/0.055);
+            coverage+=ssRegistryCoverage(nameUV,1.0,registryAtlas,registrySampler);
+        }
+        coverage=saturate(coverage);
+        base=ssRegistryPaint(base,coverage);
+        emission*=1.0-saturate(coverage.r+coverage.g+coverage.b);
+        roughness=mix(roughness,0.43,saturate(coverage.r+coverage.g));
+    }
+    float cycle=ssWarpCycle(t);
+    float charge=smoothstep(60.0,64.0,cycle)*(1.0-smoothstep(64.6,65.1,cycle));
+    float internalLights=cycle<82.0?1.0-smoothstep(64.10,64.82,cycle):smoothstep(82.0,85.0,cycle);
+    emission*=internalLights;
+    if(hit.material==6) emission*=1.0+charge*2.0;
+    float scanEnvelope=smoothstep(64.0,64.12,cycle)*(1.0-smoothstep(64.82,65.12,cycle));
+    float scanZ=mix(-1.90,1.95,smoothstep(64.05,64.85,cycle));
+    emission+=float3(0.35,0.55,0.78)*exp(-pow((p.z-scanZ)/0.20,2.0))*scanEnvelope;
+    // Neutral-warm photographic key and a much weaker cool fill. Paint carries
+    // the colour; the model is not uniformly lit with a blue ambient wash.
+    float3 view=-viewDirection,light=normalize(float3(-0.48,0.77,-0.48));
+    float nl=max(0.0,dot(n,light)), nv=max(0.005,dot(n,view));
+    float shadow=nl>0.01?ssSoftShadow(p,n,light):1.0;
+    float ao=mix(0.68,1.0,saturate(ssShadowDistance(p+n*0.08)/0.07));
+    float3 halfVector=normalize(light+view);
+    float nh=max(0.0,dot(n,halfVector)),vh=max(0.0,dot(view,halfVector));
+    float alpha=roughness*roughness, alpha2=alpha*alpha;
+    float denominator=nh*nh*(alpha2-1.0)+1.0;
+    float distribution=alpha2/(M_PI_F*denominator*denominator+0.0001);
+    float k=(roughness+1.0)*(roughness+1.0)*0.125;
+    float masking=(nl/(nl*(1.0-k)+k+0.0001))*(nv/(nv*(1.0-k)+k));
+    float fresnel=0.038+0.962*pow(1.0-vh,5.0);
+    float specular=min(3.0,distribution*masking*fresnel/max(0.02,4.0*nl*nv));
+    float3 key=float3(1.0,0.975,0.92)*2.7;
+    float3 ambient=mix(float3(0.018,0.023,0.030),float3(0.060,0.073,0.092),n.y*0.5+0.5)*ao;
+    float fill=max(0.0,dot(n,normalize(float3(0.7,0.18,0.72))));
+    float3 diffuse=base*(ambient+float3(0.085,0.12,0.18)*fill+key*(nl*shadow/M_PI_F));
+    float3 rim=float3(0.012,0.023,0.04)*pow(1.0-nv,4.0);
+    return diffuse+key*specular*nl*shadow+rim+emission;
+}
+
+static float3 ssGlow(float3 ro, float3 rd, float3 center, float radius,
+                     float3 color, float nearest) {
+    float along = dot(center - ro, rd);
+    if (along < 0.0 || along > nearest + radius * 0.4) return 0.0;
+    float3 offset = center - ro - rd * along;
+    float halo = exp(-dot(offset, offset) / (radius * radius));
+    return color * halo;
+}
+
+static float3 ssSpace(float2 p, float aspect, float t, constant NightUniforms &u) {
+    float pixel = 1.0 / max(u.resolution.y, 1.0);
+    float2 q = p - float2(0, 0.51);
+    float2 drifting = q + float2(t * 0.00075, -t * 0.00012);
+    float wisps = fbm(float2(drifting.x * 3.1 + drifting.y * 1.8, drifting.y * 5.0 - drifting.x * 0.8) + 28.5);
+    float cloud = smoothstep(0.37, 0.81, wisps);
+    float lane = exp(-pow((q.y - q.x * 0.38 + 0.12) * 3.8, 2.0));
+    float detail = fbm(drifting * float2(12.0, 9.0) + 79.3);
+    float3 col = float3(0.0009, 0.0018, 0.0050);
+    col += mix(float3(0.012, 0.018, 0.051), float3(0.032, 0.014, 0.047), detail) * cloud * lane;
+    col += float3(0.013, 0.028, 0.046) * pow(cloud, 3.0) * lane * 0.45;
+    col += starField(p + float2(t * 0.00018, -t * 0.00004), t * 0.12, 79.0, u.starDensity, pixel, 218.0, cloud) * 0.88;
+    col += starField(p + float2(t * 0.00053, -t * 0.00009), t * 0.09, 173.0, u.starDensity, pixel * 0.72, 411.0, cloud) * 0.68;
+    col += starField(p + float2(t * 0.00092, -t * 0.00015), t * 0.06, 353.0, u.starDensity, pixel * 0.49, 519.0, cloud) * 0.38;
+    // A distant, restrained blue planet creates depth without competing with the ship.
+    float2 planetQ = (p - float2(-aspect * 0.315, 0.725)) / 0.124;
+    float planetRadius = length(planetQ);
+    col += float3(0.022, 0.063, 0.12) * exp(-abs(planetRadius - 1.012) * 65.0) * 0.20;
+    if (planetRadius < 1.0) {
+        float z = sqrt(max(0.0, 1.0 - dot(planetQ, planetQ)));
+        float3 normal = float3(planetQ, z);
+        float lit = max(0.0, dot(normal, normalize(float3(-0.65, 0.28, 0.36))));
+        float band = sin(planetQ.y * 24.0 + noise(planetQ * 10.0) * 2.0 + t * 0.002);
+        float clouds = noise(planetQ * float2(13.0, 38.0) + float2(t * 0.002, 3.0));
+        float3 planet = mix(float3(0.012, 0.036, 0.065), float3(0.075, 0.12, 0.18), 0.5 + band * 0.25 + clouds * 0.25);
+        col = planet * (0.035 + lit * 0.57);
+        col += float3(0.025, 0.085, 0.18) * pow(1.0 - z, 7.0) * (0.18 + lit * 0.82);
+    }
+    return col;
+}
+
+// Multi-plane, directional streaks, like the separately photographed TNG
+// star-field elements. These are moving points stretched along travel, not a
+// radial tunnel texture centered on the screen.
+static float3 ssWarpStars(float2 q, float2 direction, float t, float travel,
+                           constant NightUniforms &u) {
+    float2 sideways = float2(-direction.y,direction.x);
+    float2 projected = float2(dot(q,direction),dot(q,sideways));
+    float pixel = 1.0/max(u.resolution.y,1.0);
+    float3 color=0.0;
+    for(int layer=0;layer<3;++layer) {
+        float l=float(layer);
+        float2 gridScale=float2(3.0+l*2.0,58.0+l*43.0);
+        float2 uv=projected*gridScale+float2(t*(0.9+l*0.65),0);
+        float2 cell=floor(uv), local=fract(uv);
+        float2 random=hash22(cell+float2(921.0+l*177.0,54.7));
+        if(hash21(cell+l*113.0+72.0)<0.96-u.starDensity*0.045) continue;
+        float across=(local.y-(0.15+random.y*0.70))/gridScale.y;
+        float along=(local.x-(0.26+random.x*0.48))/gridScale.x;
+        float streakLength=mix(0.003,0.055+l*0.016,travel)*(0.65+random.x*0.7);
+        float streak=exp(-pow(across/(pixel*(0.55+random.y*0.40)),2.0))
+                    *exp(-pow(along/max(streakLength,pixel),6.0));
+        float3 tint=mix(float3(0.42,0.65,1.0),float3(0.91,0.94,1.0),random.x);
+        color+=tint*streak*(0.32+random.y*0.42)*travel;
+    }
+    return color;
+}
+
+static float3 starshipScene(float2 p, float aspect, float t, constant NightUniforms &u,
+                             texture2d<float> registryAtlas, sampler registrySampler) {
+    float cycle=ssWarpCycle(t);
+    float travel=ssWarpTravel(cycle);
+    float charge=smoothstep(60.0,64.0,cycle)*(1.0-smoothstep(64.7,65.2,cycle));
+    // Start with a readable front-side registry view, then slowly orbit to
+    // the aft-quarter for the jump. The camera returns while the ship is out
+    // of sight, so the 90-second cycle rejoins with no camera discontinuity.
+    float cameraArc=smoothstep(12.0,58.0,cycle)*(1.0-smoothstep(68.0,82.0,cycle));
+    float azimuth=1.10+cameraArc*0.93;
+    float elevation=0.365+sin(t*0.013+1.0)*0.035;
+    float cameraDistance=8.6+sin(t*0.011)*0.20;
+    float3 target=float3(0,-0.015,0.06);
+    float3 ro=target+float3(sin(azimuth)*cos(elevation),sin(elevation),-cos(azimuth)*cos(elevation))*cameraDistance;
+    float3 forward=normalize(target-ro);
+    float bank=sin(t*0.019)*0.020;
+    float3 right=normalize(cross(forward,float3(sin(bank),cos(bank),0)));
+    float3 up=cross(right,forward);
+    float2 departure=normalize(float2(dot(float3(0,0,-1),right),dot(float3(0,0,-1),up)));
+    float2 screen=p-float2(sin(t*0.009)*0.025,0.51+sin(t*0.012)*0.015);
+    float3 col=ssSpace(p,aspect,t,u)*(1.0-travel*0.985);
+    col+=ssWarpStars(screen,-departure,t,travel,u);
+    col+=float3(0.002,0.006,0.014)*travel;
+
+    float outbound=smoothstep(64.82,65.66,cycle);
+    float returning=smoothstep(82.0,88.0,cycle);
+    float shipScale=cycle<82.0?mix(1.0,0.015,outbound):mix(0.015,1.0,returning);
+    float shift=cycle<82.0?outbound:1.0-returning;
+    float2 offset=departure*0.255*shift;
+    float elongation=1.0+4.5*smoothstep(64.0,64.66,cycle)*(1.0-smoothstep(64.86,65.48,cycle));
+    float visibility=cycle<82.0?1.0-smoothstep(65.80,66.0,cycle):smoothstep(82.0,82.35,cycle);
+    if(visibility>0.001 && ssWarpPhase(t)!=4u) {
+        float focal=2.05*min(1.0,aspect/1.25)*shipScale;
+        float3 rd=normalize(forward*focal+right*(screen.x-offset.x)+up*(screen.y-offset.y));
+        // Actual object-space deformation: the bow is stretched forward while
+        // the stern initially lags. The ship then catches up and snaps away.
+        float3 modelRO=ro;
+        modelRO.z=(modelRO.z-1.90)/elongation+1.90;
+        float3 modelRD=normalize(float3(rd.x,rd.y,rd.z/elongation));
+        SSIntersection hit=ssTrace(modelRO,modelRD);
+        if(hit.distance<100.0) col=mix(col,ssSurface(hit,modelRD,t,registryAtlas,registrySampler),visibility);
+        float lights=cycle<82.0?1.0-smoothstep(64.1,64.82,cycle):smoothstep(82.0,85.0,cycle);
+        col+=ssGlow(modelRO,modelRD,kSSDeflectorCenter+float3(0,0,-0.01),0.13,float3(0.008,0.045,0.10)*lights,hit.distance)*visibility;
+        for(int side=-1;side<=1;side+=2) {
+            float s=float(side);
+            col+=ssGlow(modelRO,modelRD,float3(s*kSSNacelleX,kSSNacelleY,kSSNacelleFore-0.025),0.075,float3(0.10,0.006,0.002)*lights,hit.distance)*visibility;
+            col+=ssGlow(modelRO,modelRD,float3(s*(kSSNacelleX+0.15),kSSNacelleY,(kSSNacelleFore+kSSNacelleAft)*0.5),0.10,float3(0.003,0.023,0.066)*(1.0+charge*2.0)*lights,hit.distance)*visibility;
+            float navigation=0.38+0.62*pow(0.5+0.5*sin(t*0.85),9.0);
+            float3 tint=side<0?float3(0.42,0.009,0.006):float3(0.010,0.30,0.12);
+            col+=ssGlow(modelRO,modelRD,float3(s*(kSSSaucerRadii.x-0.01),kSSRimY+0.002,kSSSaucerCenterZ),0.014,tint*navigation*lights,hit.distance)*visibility;
+        }
+    }
+    // Short slit-scan flash conceals the change to the departing distant point.
+    // Its luminous core is localized; the scene never becomes a white frame.
+    float flash=exp(-pow((cycle-64.86)/0.115,2.0));
+    float2 burst=screen-departure*0.255;
+    float along=dot(burst,departure), across=dot(burst,float2(-departure.y,departure.x));
+    col+=float3(0.55,0.76,1.0)*flash*(exp(-dot(burst,burst)/0.008)*0.85
+         +exp(-pow(across/0.0025,2.0)-pow(along/0.21,2.0))*0.75);
+    col+=float3(0.026,0.045,0.065)*flash;
+    return max(col,0.0);
+}

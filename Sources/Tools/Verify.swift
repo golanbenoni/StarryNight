@@ -1,0 +1,158 @@
+import AppKit
+import MetalKit
+
+@main
+enum VerifyNight {
+    static func main() throws {
+        let arguments = CommandLine.arguments
+        func value(_ flag: String, _ fallback: String) -> String {
+            guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return fallback }
+            return arguments[index + 1]
+        }
+        let directory = URL(fileURLWithPath: value("--output", "build/verification"), isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let library = URL(fileURLWithPath: value("--library", "build/Starry Night.app/Contents/Resources/default.metallib"))
+        let width = Int(value("--width", "3024")) ?? 3024
+        let height = Int(value("--height", "1986")) ?? 1986
+        let graphics = try NightGraphics(libraryURL: library)
+        precondition(MemoryLayout<NightUniforms>.stride == 48, "Metal uniform layout changed")
+        precondition(graphics.ponySignTexture.width == 1024 && graphics.ponySignTexture.height == 1024,
+                     "Prancing Pony sign must be 1024 × 1024")
+        precondition(graphics.ponySignTexture.mipmapLevelCount == 11, "Prancing Pony sign mip chain is incomplete")
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb,
+                                                                 width: width, height: height,
+                                                                 mipmapped: false)
+        descriptor.usage = [.renderTarget]
+        descriptor.storageMode = .shared
+        guard let texture = graphics.device.makeTexture(descriptor: descriptor) else { fatalError("No render texture") }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        let size = CGSize(width: width, height: height)
+        func render(_ preferences: NightPreferences, time: Float) throws -> Double {
+            guard let buffer = graphics.queue.makeCommandBuffer() else { fatalError("No command buffer") }
+            graphics.encode(into: buffer, pass: pass,
+                            uniforms: NightUniforms(size: size, time: time, preferences: preferences))
+            buffer.commit()
+            buffer.waitUntilCompleted()
+            if let error = buffer.error { throw error }
+            return (buffer.gpuEndTime - buffer.gpuStartTime) * 1_000
+        }
+        func pixels() -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            texture.getBytes(&bytes, bytesPerRow: width * 4,
+                             from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+            return bytes
+        }
+        func savePNG(_ bytes: [UInt8], name: String) throws {
+            let provider = CGDataProvider(data: Data(bytes) as CFData)!
+            let info = CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue))
+            let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: info, provider: provider, decode: nil,
+                                shouldInterpolate: false, intent: .defaultIntent)!
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent(name))
+        }
+        var results: [[String: Any]] = []
+        let names = ["alpine-lake", "desert-dunes", "moonlit-coast", "legacy-starry-night", "starlight-city", "starship-tng", "prancing-pony"]
+        precondition(names.count == NightScene.allCases.count, "Render checks and scene choices disagree")
+        for scene in 0..<names.count {
+            var preferences = NightPreferences()
+            preferences.scene = scene
+            _ = try render(preferences, time: 12)
+            let first = pixels()
+            try savePNG(first, name: "\(names[scene]).png")
+            _ = try render(preferences, time: 22)
+            let later = pixels()
+            var difference: Double = 0
+            var litPixels = 0
+            var changedPixels = 0
+            for i in stride(from: 0, to: first.count, by: 4) {
+                let delta = abs(Int(first[i]) - Int(later[i])) + abs(Int(first[i+1]) - Int(later[i+1])) + abs(Int(first[i+2]) - Int(later[i+2]))
+                difference += Double(delta)
+                if delta > 3 { changedPixels += 1 }
+                if Int(first[i]) + Int(first[i+1]) + Int(first[i+2]) > 12 { litPixels += 1 }
+            }
+            let visibleMinimum = scene == 3 ? width * height / 10_000 : (scene == 5 ? width * height / 40 : width * height / 2)
+            let animatedMinimum = scene == 3 ? width * height / 100_000 : width * height / 1_000
+            guard changedPixels > animatedMinimum, litPixels > visibleMinimum else {
+                fatalError("Scene \(scene) did not render an animated visible image")
+            }
+            if scene == 3 {
+                // The original has an exactly black field with isolated points of
+                // light. Check late buildup too, rather than accepting an empty sky.
+                _ = try render(preferences, time: 150)
+                let mature = pixels()
+                try savePNG(mature, name: "legacy-starry-night-mature.png")
+                var blackPixels = 0, skyLights = 0, windowLights = 0
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let i = (y * width + x) * 4
+                        let sum = Int(mature[i]) + Int(mature[i+1]) + Int(mature[i+2])
+                        if sum == 0 { blackPixels += 1 }
+                        if sum > 48 {
+                            if y < height / 2 { skyLights += 1 }
+                            if y > height * 2 / 3 { windowLights += 1 }
+                        }
+                    }
+                }
+                guard blackPixels > width * height * 8 / 10, skyLights > 30, windowLights > 30 else {
+                    fatalError("Legacy scene must have a black sky, visible stars and illuminated windows")
+                }
+                var initialLights = 0, matureLights = 0
+                for i in stride(from: 0, to: first.count, by: 4) {
+                    if Int(first[i]) + Int(first[i+1]) + Int(first[i+2]) > 48 { initialLights += 1 }
+                    if Int(mature[i]) + Int(mature[i+1]) + Int(mature[i+2]) > 48 { matureLights += 1 }
+                }
+                guard matureLights > initialLights else {
+                    fatalError("Legacy night did not build up lights over time")
+                }
+            }
+            if scene == 4 {
+                _ = try render(preferences, time: 150)
+                try savePNG(pixels(), name: "starlight-city-night.png")
+            }
+            if scene == 5 {
+                // A broad, illuminated vessel should occupy the frame rather
+                // than passing a render check as an almost empty star field.
+                var hullPixels = 0
+                for y in (height / 5)..<(height * 4 / 5) {
+                    for x in (width / 6)..<(width * 5 / 6) {
+                        let i = (y * width + x) * 4
+                        if min(first[i], first[i+1], first[i+2]) > 45 { hullPixels += 1 }
+                    }
+                }
+                guard hullPixels > width * height / 200 else {
+                    fatalError("Starship scene did not show a visible illuminated vessel")
+                }
+                for time: Float in [0, 55, 110] {
+                    _ = try render(preferences, time: time)
+                    try savePNG(pixels(), name: "starship-tng-\(Int(time)).png")
+                }
+            }
+            var durations: [Double] = []
+            for frame in 0..<24 {
+                durations.append(try render(preferences, time: 24 + Float(frame) / 60))
+            }
+            let sorted = durations.sorted()
+            let median = sorted[sorted.count / 2]
+            let result: [String: Any] = [
+                "scene": names[scene], "width": width, "height": height,
+                "gpuMedianMilliseconds": median, "gpuMaximumMilliseconds": sorted.last!,
+                "estimatedGPUFramesPerSecond": 1000 / max(0.001, median),
+                "animatedPixelFraction": Double(changedPixels) / Double(width * height),
+                "meanChannelChange": difference / Double(width * height * 3)
+            ]
+            results.append(result)
+            print("\(names[scene]): \(width)×\(height), median GPU \(String(format: "%.2f", median)) ms, animated \(String(format: "%.1f", Double(changedPixels) * 100 / Double(width * height)))%")
+        }
+        let report: [String: Any] = ["device": graphics.device.name, "scenes": results,
+                                     "ponySign": ["source": graphics.ponySignSourceURL?.path ?? "", "width": graphics.ponySignTexture.width,
+                                                  "height": graphics.ponySignTexture.height, "mipLevels": graphics.ponySignTexture.mipmapLevelCount],
+                                     "note": "Offscreen GPU timings, not a measurement of the screen saver host's presentation rate."]
+        let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: directory.appendingPathComponent("render-verification.json"))
+    }
+}
