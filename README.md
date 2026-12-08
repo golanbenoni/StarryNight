@@ -31,6 +31,8 @@ macOS displays one **Starry Night** tile for the collection. Select it and click
 
 ### Multiple displays
 
+Choose **Starry Night for each display** in **System Settings → Wallpaper → Screen Saver**. macOS can retain different saver choices for individual displays and Spaces, so an external monitor may continue using its previously selected Apple saver until its own selection is changed.
+
 Use **View → Full Screen on All Displays (⌘⇧F)** in the companion app to preview the scene on every connected display. **Esc** returns all displays to the normal desktop. Each screen gets a complete composition at its own backing pixel size, including Retina, portrait, and ultrawide layouts. This mode repeats the scene with consistent timing rather than stretching one camera across differently sized screens. The ordinary **⌘F** preview still uses one display.
 
 Version 1.13 shares the animation and Display Care session across the separate saver instances macOS creates for multiple displays. Connecting another display joins the current sequence; stopping every instance starts a fresh sequence next time. The companion's all-display preview also responds to display changes. Mirrored desktop surfaces receive one presentation window. Windows moving between displays update their backing size and Metal device, and views on the same GPU reuse textures and rendering pipelines.
