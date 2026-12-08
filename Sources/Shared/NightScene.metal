@@ -478,6 +478,7 @@ static float3 legacyNight(float2 displayPixel, float t, constant NightUniforms &
 #include "ModernCity.metalinc"
 #include "Starship.metalinc"
 #include "PrancingPony.metalinc"
+#include "Narnia.metalinc"
 #include "DisplayCare.metalinc"
 
 // A specialized pipeline lets Metal remove unrelated scene branches and their
@@ -487,7 +488,8 @@ constant uint specializedScene [[function_constant(0)]];
 fragment float4 nightFragment(NightVertexOut in [[stage_in]], constant NightUniforms &u [[buffer(0)]],
                              texture2d<float> registryAtlas [[texture(0)]],
                              texture2d<float> ponySignAtlas [[texture(1)]],
-                             texture2d<float> ponyMaterials [[texture(2)]], sampler registrySampler [[sampler(0)]]) {
+                             texture2d<float> ponyMaterials [[texture(2)]],
+                             texture2d<float> narniaTrees [[texture(3)]], sampler registrySampler [[sampler(0)]]) {
     float aspect = u.resolution.x / max(u.resolution.y, 1.0);
     uint careFlags = uint(max(0.0, u.reserved1));
     bool careEnabled = (careFlags & 1u) != 0u;
@@ -513,6 +515,7 @@ fragment float4 nightFragment(NightVertexOut in [[stage_in]], constant NightUnif
     else if (scene == 4) col = modernCityScene(p, aspect, t, u);
     else if (scene == 5) col = starshipScene(p, aspect, t, u, registryAtlas, registrySampler);
     else if (scene == 6) col = prancingPonyScene(p, aspect, t, u, ponySignAtlas, ponyMaterials, registrySampler);
+    else if (scene == 7) col = narniaScene(p, aspect, t, u, narniaTrees, registrySampler);
     else col = alpineScene(p, aspect, t, u);
 
     // Gentle lens falloff, filmic highlights, and a final display transform.

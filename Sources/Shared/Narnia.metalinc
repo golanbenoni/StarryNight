@@ -1,0 +1,484 @@
+// An original procedural interpretation of the Lantern Waste. The lamp is
+// analytically intersected solid iron and glazed planes; the forest occupies
+// world-space depth planes, rather than a picture attached to the camera.
+#ifndef STARRY_NIGHT_NARNIA_SCENE
+#define STARRY_NIGHT_NARNIA_SCENE
+
+struct NarniaHit {
+    float distance;
+    float3 point;
+    float3 normal;
+    uint material;
+};
+
+static float narniaSegment(float2 p, float2 a, float2 b) {
+    float2 v = b - a;
+    return length(p - a - v * clamp(dot(p - a, v) / max(dot(v, v), 0.00001), 0.0, 1.0));
+}
+
+static bool narniaBounds(float3 ro, float3 rd, float3 lo, float3 hi, float limit) {
+    float3 inv = 1.0 / (rd + select(float3(-0.0000001), float3(0.0000001), rd >= 0.0));
+    float3 a = (lo - ro) * inv, b = (hi - ro) * inv;
+    float3 near = min(a, b), far = max(a, b);
+    return min(far.x, min(far.y, far.z)) > max(0.001, max(near.x, max(near.y, near.z))) &&
+           max(near.x, max(near.y, near.z)) < limit;
+}
+
+static void narniaBox(float3 ro, float3 rd, float3 lo, float3 hi, uint material, thread NarniaHit &h) {
+    float3 inv = 1.0 / (rd + select(float3(-0.0000001), float3(0.0000001), rd >= 0.0));
+    float3 a = (lo - ro) * inv, b = (hi - ro) * inv;
+    float3 near = min(a, b), far = max(a, b);
+    float entry = max(near.x, max(near.y, near.z));
+    if (entry < 0.001 || entry >= h.distance || min(far.x, min(far.y, far.z)) < entry) return;
+    float3 normal = float3(0);
+    if (near.x >= near.y && near.x >= near.z) normal.x = -sign(rd.x);
+    else if (near.y >= near.z) normal.y = -sign(rd.y);
+    else normal.z = -sign(rd.z);
+    h = {entry, ro + entry * rd, normal, material};
+}
+
+static void narniaTriangle(float3 ro, float3 rd, float3 a, float3 b, float3 c, uint material, thread NarniaHit &h) {
+    float3 e = b - a, f = c - a, q = cross(rd, f);
+    float det = dot(e, q);
+    if (abs(det) < 0.000001) return;
+    float3 s = ro - a;
+    float u = dot(s, q) / det;
+    if (u < 0 || u > 1) return;
+    float3 r = cross(s, e);
+    float v = dot(rd, r) / det;
+    float d = dot(f, r) / det;
+    if (v < 0 || u + v > 1 || d < 0.001 || d >= h.distance) return;
+    float3 n = normalize(cross(e, f));
+    if (dot(n, rd) > 0) n = -n;
+    h = {d, ro + d * rd, n, material};
+}
+
+static void narniaQuad(float3 ro, float3 rd, float3 a, float3 b, float3 c, float3 d,
+                       uint material, thread NarniaHit &h) {
+    narniaTriangle(ro, rd, a, b, c, material, h);
+    narniaTriangle(ro, rd, a, c, d, material, h);
+}
+
+// A closed tapered cylinder, also used for slender diagonal iron roots/bars.
+static void narniaCylinder(float3 ro, float3 rd, float3 a, float3 b, float radiusA, float radiusB,
+                           uint material, thread NarniaHit &h) {
+    float3 axis = b - a;
+    float height = length(axis);
+    axis /= height;
+    float3 q = ro - a;
+    float oy = dot(q, axis), dy = dot(rd, axis);
+    float3 ox = q - axis * oy, dx = rd - axis * dy;
+    float slope = (radiusB - radiusA) / height;
+    float r = radiusA + slope * oy;
+    float aa = dot(dx, dx) - slope * slope * dy * dy;
+    float bb = dot(ox, dx) - r * slope * dy;
+    float cc = dot(ox, ox) - r * r;
+    float disc = bb * bb - aa * cc;
+    if (disc >= 0 && abs(aa) > 0.0000001) {
+        float d = (-bb - sqrt(disc)) / aa;
+        float y = oy + d * dy;
+        if (d > 0.001 && d < h.distance && y >= 0 && y <= height) {
+            float3 radial = ox + d * dx;
+            float3 n = normalize(radial - axis * slope * (radiusA + slope * y));
+            h = {d, ro + d * rd, n, material};
+        }
+    }
+    if (abs(dy) > 0.000001) {
+        for (uint end = 0; end < 2; ++end) {
+            float y = end == 0 ? 0.0 : height;
+            float d = (y - oy) / dy;
+            float capRadius = end == 0 ? radiusA : radiusB;
+            if (d > 0.001 && d < h.distance && length(ox + d * dx) <= capRadius)
+                h = {d, ro + d * rd, axis * (end == 0 ? -1.0 : 1.0), material};
+        }
+    }
+}
+
+static void narniaOrb(float3 ro, float3 rd, float3 center, float3 radius, uint material, thread NarniaHit &h) {
+    float3 q = (ro - center) / radius, v = rd / radius;
+    float a = dot(v, v), b = dot(q, v), c = dot(q, q) - 1;
+    float disc = b * b - a * c;
+    if (disc < 0) return;
+    float d = (-b - sqrt(disc)) / a;
+    if (d > 0.001 && d < h.distance) {
+        float3 p = ro + d * rd;
+        h = {d, p, normalize((p - center) / (radius * radius)), material};
+    }
+}
+
+// The derivative accompanies the smooth drift height, avoiding extra normal
+// samples or a full-screen distance-field march.
+static float3 narniaTerrain(float2 p) {
+    float a = p.x * 0.43 + p.y * 0.17;
+    float b = p.y * 0.31 - p.x * 0.13;
+    float c = p.x * 0.16 - p.y * 0.12;
+    float mound = exp(-dot(p - float2(-2.8, 1.8), p - float2(-2.8, 1.8)) * 0.075);
+    float ripple = p.x * 1.9 + p.y * 2.3 + sin(p.y * 0.4) * 0.8;
+    float h = 0.16 * sin(a) + 0.12 * (cos(b) - 1) + 0.13 * sin(c) + 0.20 * mound + 0.014 * sin(ripple);
+    float dx = 0.0688 * cos(a) + 0.0156 * sin(b) + 0.0208 * cos(c) - 0.030 * (p.x + 2.8) * mound + 0.0266 * cos(ripple);
+    float dz = 0.0272 * cos(a) - 0.0372 * sin(b) - 0.0156 * cos(c) - 0.030 * (p.y - 1.8) * mound +
+               0.014 * (2.3 + 0.32 * cos(p.y * 0.4)) * cos(ripple);
+    return float3(h, dx, dz);
+}
+
+static void narniaGround(float3 ro, float3 rd, thread NarniaHit &h) {
+    if (rd.y >= -0.0001) return;
+    // All terrain terms together stay strictly inside this vertical slab.
+    // Bracketing prevents a near-tangent Newton step from jumping through the
+    // snow and leaving isolated sky pixels or horizontal stippled holes.
+    float near = max(0.001, (0.60 - ro.y) / rd.y);
+    float far = (-0.60 - ro.y) / rd.y;
+    if (near >= h.distance || far <= near) return;
+    float d = clamp(-ro.y / rd.y, near, far);
+    for (uint i = 0; i < 8; ++i) {
+        float3 p = ro + rd * d;
+        float3 terrain = narniaTerrain(p.xz);
+        float residual = p.y - terrain.x;
+        if (abs(residual) < 0.0003) break;
+        if (residual > 0) near = d;
+        else far = d;
+        float denominator = rd.y - dot(terrain.yz, rd.xz);
+        float candidate = denominator < -0.0001 ? d - residual / denominator : -1.0;
+        d = isfinite(candidate) && candidate > near && candidate < far ? candidate : (near + far) * 0.5;
+    }
+    if (d > 0.001 && d < h.distance) {
+        float3 p = ro + rd * d, terrain = narniaTerrain(p.xz);
+        h = {d, p, normalize(float3(-terrain.y, 1, -terrain.z)), 2};
+    }
+}
+
+static void narniaLamp(float3 ro, float3 rd, thread NarniaHit &h) {
+    if (!narniaBounds(ro, rd, float3(-0.85, -0.12, -0.85), float3(0.85, 4.80, 0.85), h.distance)) return;
+    // The imported London casting has spreading cast-iron roots, rather than a
+    // wooden tree-root pedestal. Snow conceals the outer tips individually.
+    if (narniaBounds(ro, rd, float3(-0.85, -0.10, -0.85), float3(0.85, 0.65, 0.85), h.distance)) {
+        for (uint root = 0; root < 6; ++root) {
+            float angle = float(root) * 1.04719755 + 0.21;
+            float2 direction = float2(cos(angle), sin(angle));
+            float extent = 0.59 + 0.12 * hash11(float(root) + 8.2);
+            narniaCylinder(ro, rd, float3(direction * 0.025, 0).xzy + float3(0, 0.41, 0),
+                float3(direction.x * extent * 0.52, 0.12, direction.y * extent * 0.52), 0.075, 0.055, 1, h);
+            narniaCylinder(ro, rd, float3(direction.x * extent * 0.52, 0.12, direction.y * extent * 0.52),
+                float3(direction.x * extent, 0.015, direction.y * extent), 0.055, 0.020, 1, h);
+        }
+        narniaCylinder(ro, rd, float3(0, 0.02, 0), float3(0, 0.20, 0), 0.17, 0.15, 1, h);
+        narniaCylinder(ro, rd, float3(0, 0.19, 0), float3(0, 0.49, 0), 0.115, 0.064, 1, h);
+        narniaCylinder(ro, rd, float3(0, 0.44, 0), float3(0, 0.50, 0), 0.084, 0.080, 1, h);
+    }
+    narniaCylinder(ro, rd, float3(0, 0.47, 0), float3(0, 3.22, 0), 0.057, 0.037, 1, h);
+    for (uint ring = 0; ring < 3; ++ring) {
+        float y = ring == 0 ? 0.59 : ring == 1 ? 2.89 : 3.17;
+        float radius = ring == 0 ? 0.071 : 0.061;
+        narniaCylinder(ro, rd, float3(0, y, 0), float3(0, y + 0.045, 0), radius, radius, 1, h);
+    }
+    if (!narniaBounds(ro, rd, float3(-0.49, 2.93, -0.49), float3(0.49, 4.80, 0.49), h.distance)) return;
+    // A little ladder bar, ball ends and molded shoulders make the head read as
+    // a complete gas fitting supported by the post, not an isolated light orb.
+    narniaCylinder(ro, rd, float3(-0.35, 3.09, 0), float3(0.35, 3.09, 0), 0.025, 0.025, 1, h);
+    narniaOrb(ro, rd, float3(-0.36, 3.09, 0), float3(0.041), 1, h);
+    narniaOrb(ro, rd, float3(0.36, 3.09, 0), float3(0.041), 1, h);
+    narniaCylinder(ro, rd, float3(0, 3.20, 0), float3(0, 3.30, 0), 0.074, 0.15, 1, h);
+    narniaCylinder(ro, rd, float3(0, 3.30, 0), float3(0, 3.39, 0), 0.15, 0.225, 1, h);
+    narniaBox(ro, rd, float3(-0.238, 3.37, -0.238), float3(0.238, 3.41, 0.238), 1, h);
+    for (uint side = 0; side < 4; ++side) {
+        float x = (side & 1u) == 0u ? -1.0 : 1.0;
+        float z = (side & 2u) == 0u ? -1.0 : 1.0;
+        narniaCylinder(ro, rd, float3(x * 0.216, 3.39, z * 0.216),
+            float3(x * 0.307, 4.18, z * 0.307), 0.015, 0.018, 1, h);
+    }
+    narniaBox(ro, rd, float3(-0.326, 4.145, -0.326), float3(0.326, 4.19, 0.326), 1, h);
+    // Snow on the four gently hipped roof facets; the dark projecting cornice
+    // remains separate and the pointed finial stands clear of the snow cap.
+    for (uint side = 0; side < 4; ++side) {
+        float a = float(side) * 1.57079633 + 0.78539816;
+        float b = a + 1.57079633;
+        float3 loA = float3(cos(a) * 0.50, 4.19, sin(a) * 0.50);
+        float3 loB = float3(cos(b) * 0.50, 4.19, sin(b) * 0.50);
+        float3 hiA = float3(cos(a) * 0.105, 4.43, sin(a) * 0.105);
+        float3 hiB = float3(cos(b) * 0.105, 4.43, sin(b) * 0.105);
+        narniaQuad(ro, rd, loA, loB, hiB, hiA, 2, h);
+    }
+    narniaCylinder(ro, rd, float3(0, 4.40, 0), float3(0, 4.53, 0), 0.071, 0.047, 1, h);
+    narniaOrb(ro, rd, float3(0, 4.55, 0), float3(0.061, 0.077, 0.061), 1, h);
+    narniaCylinder(ro, rd, float3(0, 4.59, 0), float3(0, 4.76, 0), 0.036, 0.001, 1, h);
+    narniaCylinder(ro, rd, float3(0, 3.41, 0), float3(0, 3.54, 0), 0.045, 0.032, 1, h);
+}
+
+static float3 narniaSky(float3 rd, float t) {
+    float altitude = smoothstep(-0.08, 0.68, rd.y);
+    float3 color = mix(float3(0.028, 0.057, 0.092), float3(0.005, 0.014, 0.032), altitude);
+    float cloud = fbm(rd.xz * 2.8 + float2(t * 0.0017, rd.y * 3.4));
+    color *= 0.82 + 0.30 * cloud;
+    float moonHaze = pow(max(0.0, dot(rd, normalize(float3(-0.49, 0.63, 0.58)))), 18.0);
+    return color + float3(0.014, 0.027, 0.048) * moonHaze;
+}
+
+// Original detailed tree cutouts occupy separate transparent atlas
+// quadrants. Sampling full trees in world space keeps their natural branch
+// structure and snow clumps while providing genuine perspective and parallax.
+static float3 narniaTreeColor(float3 albedo, float3 world, float distance) {
+    float luminance = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+    float snow = smoothstep(0.10, 0.52, luminance);
+    float3 color = albedo * float3(0.15, 0.255, 0.39);
+    float3 delta = float3(0, 3.74, 0) - world;
+    float distance2 = dot(delta, delta);
+    float3 direction = delta * rsqrt(max(0.01, distance2));
+    float facing = 0.30 + 0.35 * max(0.0, -direction.z) + 0.35 * max(0.0, direction.y);
+    float warm = 7.5 * facing / (1.0 + distance2 * 0.75);
+    color += albedo * float3(0.75, 0.38, 0.105) * warm * mix(0.42, 1.0, snow);
+    float fog = 1.0 - exp(-max(0.0, distance - 10.0) * 0.026);
+    return mix(color, float3(0.021, 0.044, 0.074), fog);
+}
+
+static void narniaTreePlane(float3 ro, float3 rd, float x, float z, float height, float width,
+                            float seed, uint species, float t, float pixel, float opaqueDistance,
+                            texture2d<float> atlas, sampler treeSampler,
+                            thread float3 &color, thread float &sceneDistance) {
+    float d = (z - ro.z) / rd.z;
+    if (d <= 0 || d >= opaqueDistance) return;
+    float3 point = ro + rd * d;
+    // Measured per-cell alpha bounds in the accepted 1254-square atlas. Bare
+    // trees have more bottom padding than the firs. Crop UVs and world-space
+    // dimensions by the same fractions, preserving each tree's proportions.
+    float4 crop = species == 0u ? float4(0.17703349, 0.10685805, 0.86443381, 0.95215311)
+                : species == 1u ? float4(0.23763955, 0.11802233, 0.78149920, 0.95215311)
+                : species == 2u ? float4(0.12121212, 0.11802233, 0.87719298, 0.86602871)
+                                : float4(0.13078150, 0.09888357, 0.85167464, 0.86602871);
+    float2 texel = 1.0 / float2(atlas.get_width(), atlas.get_height());
+    float2 padding = texel * 4.0; // Two source pixels inside a half-size cell.
+    crop.xy = max(float2(0), crop.xy - padding);
+    crop.zw = min(float2(1), crop.zw + padding);
+    float2 cropSize = crop.zw - crop.xy;
+    float plantedHeight = height * cropSize.y;
+    float plantedWidth = width * cropSize.x;
+    float centerX = x + (crop.x + crop.z - 1.0) * width;
+    float ground = narniaTerrain(float2(x, z)).x - max(0.04, height * 0.004);
+    float2 q = point.xy - float2(centerX, ground);
+    float y = q.y / plantedHeight;
+    q.x -= height * (0.005 * sin(t * 0.25 + seed + y * 1.7) +
+                     0.022 * (hash11(seed + 6.7) - 0.5)) * y * y;
+    float2 uv = float2(q.x / (plantedWidth * 2.0) + 0.5, 1.0 - y);
+    if (any(uv < 0.0) || any(uv > 1.0)) return;
+    if (hash11(seed + 12.3) > 0.5) uv.x = 1.0 - uv.x;
+    float2 quadrant = float2(float(species & 1u), float(species >> 1u));
+    float2 atlasUV = (quadrant + mix(crop.xy, crop.zw, uv)) * 0.5;
+    atlasUV = clamp(atlasUV, quadrant * 0.5 + texel, (quadrant + 1.0) * 0.5 - texel);
+    // These ray-plane hits occur inside nonuniform branches. Implicit texture
+    // derivatives there can select a near-whole-atlas mip at tree boundaries,
+    // revealing the rectangular plane instead of its transparent silhouette.
+    float worldPixel = d * pixel / (1.35 * max(0.2, abs(rd.z)));
+    float2 texelsPerWorld = float2(atlas.get_width(), atlas.get_height()) * 0.5 * cropSize /
+                            float2(plantedWidth * 2.0, plantedHeight);
+    float lod = clamp(log2(max(0.0001, worldPixel * max(texelsPerWorld.x, texelsPerWorld.y))), 0.0, 4.0);
+    float4 sample = atlas.sample(treeSampler, atlasUV, level(lod));
+    // Generated transparent gutters contain a few alpha=1/255 pixels. Remove
+    // that floor before compositing, while retaining the filtered branch edges.
+    float coverage = saturate((sample.a - 1.0 / 255.0) * (255.0 / 254.0));
+    if (coverage <= 0.01) return;
+    float3 tree = narniaTreeColor(sample.rgb, point, d);
+    color = mix(color, tree, coverage);
+    if (coverage > 0.65) sceneDistance = min(sceneDistance, d);
+}
+
+static void narniaForest(float3 ro, float3 rd, float opaqueDistance, float t, float pixel,
+                         texture2d<float> atlas, sampler treeSampler,
+                         thread float3 &color, thread float &sceneDistance) {
+    if (rd.z <= 0.001) return;
+    for (int layer = 5; layer >= 0; --layer) {
+        float z = layer == 0 ? 4.0 : layer == 1 ? 10.0 : layer == 2 ? 18.0 : layer == 3 ? 29.0 : layer == 4 ? 45.0 : 68.0;
+        float spacing = 5.5 + float(layer) * 1.15;
+        float rayDistance = (z - ro.z) / rd.z;
+        if (rayDistance <= 0 || rayDistance >= opaqueDistance) continue;
+        float planeX = ro.x + rd.x * rayDistance;
+        float cell = floor(planeX / spacing);
+        float neighbor = fract(planeX / spacing) > 0.5 ? 1.0 : -1.0;
+        for (uint candidate = 0; candidate < 2; ++candidate) {
+            float index = cell + (candidate == 0 ? 0 : neighbor);
+            float seed = index * 51.71 + float(layer) * 127.17 + 29.1;
+            float random = hash11(seed);
+            float x = (index + 0.5 + (random - 0.5) * 0.30) * spacing;
+            float actualZ = z + (hash11(seed + 3.2) - 0.5) * spacing * 0.25;
+            float path = 0.90 * sin(actualZ * 0.12) + 0.45;
+            if (layer < 3 && abs(x - path) < (layer == 0 ? 3.0 : 1.8)) continue;
+            float height = 10.0 + hash11(seed + 6.9) * 7.0 + float(layer) * 0.7;
+            bool bare = hash11(seed + 15.4) < 0.28;
+            uint species = bare ? 2u + uint(hash11(seed + 43.1) > 0.61) : uint(hash11(seed + 27.9) > 0.5);
+            float width = bare ? height * (species == 2u ? 0.40 : 0.24)
+                               : height * (0.235 + random * 0.055);
+            narniaTreePlane(ro, rd, x, actualZ, height, width, seed, species, t, pixel, opaqueDistance,
+                            atlas, treeSampler, color, sceneDistance);
+        }
+    }
+    narniaTreePlane(ro, rd, -4.9, -0.4, 10.5, 4.8, 72.3, 2u, t, pixel, opaqueDistance, atlas, treeSampler, color, sceneDistance);
+    narniaTreePlane(ro, rd, 5.1, 0.8, 10.8, 3.7, 53.7, 0u, t, pixel, opaqueDistance, atlas, treeSampler, color, sceneDistance);
+    narniaTreePlane(ro, rd, -6.7, -2.6, 12.0, 3.8, 91.8, 1u, t, pixel, opaqueDistance, atlas, treeSampler, color, sceneDistance);
+}
+
+static float3 narniaSurface(NarniaHit h, float3 rd, float t) {
+    float3 moonDirection = normalize(float3(-0.54, 0.78, -0.32));
+    float diffuse = max(0.0, dot(h.normal, moonDirection));
+    float3 lightDelta = float3(0, 3.74, 0) - h.point;
+    float lightDistance2 = dot(lightDelta, lightDelta);
+    float3 lightDirection = normalize(lightDelta);
+    float lantern = 9.0 / (1.0 + lightDistance2 * 0.70) * max(0.0, dot(h.normal, lightDirection));
+    if (h.material == 2) {
+        float macro = noise(h.point.xz * 0.71);
+        float detail = noise(h.point.xz * 29.0);
+        float grain = 0.72 + macro * 0.42 + (detail - 0.5) * 0.12;
+        float3 color = float3(0.053, 0.105, 0.180) * (0.54 + diffuse * 0.48) * grain;
+        float pool = exp(-dot(h.point.xz, h.point.xz) * 0.085);
+        color += float3(0.96, 0.59, 0.23) * lantern * 0.40 * (h.point.y < 1.0 ? pool : 0.35);
+        if (h.point.y < 1.0) {
+            float radius2 = dot(h.point.xz, h.point.xz);
+            float contact = 1.0 - 0.72 * exp(-radius2 * 30.0);
+            if (radius2 < 0.85) {
+                for (uint root = 0; root < 6; ++root) {
+                    float angle = float(root) * 1.04719755 + 0.21;
+                    float2 direction = float2(cos(angle), sin(angle));
+                    float extent = 0.59 + 0.12 * hash11(float(root) + 8.2);
+                    float shadow = narniaSegment(h.point.xz, direction * 0.08, direction * extent);
+                    contact *= 1.0 - 0.28 * exp(-shadow * shadow * 350.0);
+                }
+            }
+            float2 oakFoot = h.point.xz - float2(-4.9, -0.4);
+            float2 firFoot = h.point.xz - float2(5.1, 0.8);
+            contact *= 1.0 - 0.24 * exp(-dot(oakFoot * float2(0.7, 1.4), oakFoot * float2(0.7, 1.4)));
+            contact *= 1.0 - 0.20 * exp(-dot(firFoot * float2(0.8, 1.4), firFoot * float2(0.8, 1.4)));
+            color *= contact;
+        }
+        float specular = pow(max(0.0, dot(reflect(-lightDirection, h.normal), -rd)), 54.0);
+        color += float3(0.65, 0.47, 0.23) * specular * lantern * 0.065;
+        return color;
+    }
+    float angle = atan2(h.point.z, h.point.x);
+    float flute = 0.84 + 0.16 * cos(angle * 12.0);
+    float rough = 0.88 + 0.12 * noise(float2(angle * 3.0, h.point.y * 29.0));
+    float3 color = float3(0.014, 0.020, 0.022) * (0.46 + diffuse * 0.82) * flute * rough;
+    color += float3(0.31, 0.16, 0.044) * lantern * 0.12;
+    float rim = pow(1.0 - max(0.0, dot(h.normal, -rd)), 3.0);
+    color += float3(0.036, 0.064, 0.083) * rim * 0.50;
+    float specular = pow(max(0.0, dot(reflect(-lightDirection, h.normal), -rd)), 38.0);
+    return color + float3(0.83, 0.54, 0.23) * specular * min(lantern, 2.0) * 0.14;
+}
+
+// A finite four-sided tapered glass enclosure. The iron corner bars and hood
+// were intersected separately and correctly occlude the flame and panes.
+static float narniaGlass(float3 ro, float3 rd, float limit, thread float3 &normal, thread float3 &point) {
+    float closest = limit;
+    const float slope = (0.307 - 0.216) / (4.18 - 3.39);
+    for (uint side = 0; side < 4; ++side) {
+        bool alongX = side < 2;
+        float signSide = (side & 1u) == 0u ? -1.0 : 1.0;
+        float origin = alongX ? ro.x : ro.z, direction = alongX ? rd.x : rd.z;
+        float divisor = direction - signSide * slope * rd.y;
+        if (abs(divisor) < 0.00001) continue;
+        float d = (signSide * (0.216 + slope * (ro.y - 3.39)) - origin) / divisor;
+        if (d <= 0.001 || d >= closest) continue;
+        float3 p = ro + d * rd;
+        float extent = 0.216 + slope * (p.y - 3.39);
+        if (p.y < 3.41 || p.y > 4.145 || abs(alongX ? p.z : p.x) > extent) continue;
+        closest = d;
+        point = p;
+        normal = normalize(alongX ? float3(signSide, -slope, 0) : float3(0, -slope, signSide));
+    }
+    return closest;
+}
+
+static float3 narniaLanternLight(float3 color, float3 ro, float3 rd, float limit, float t) {
+    if (!narniaBounds(ro, rd, float3(-0.40, 3.35, -0.40), float3(0.40, 4.20, 0.40), limit)) return color;
+    float3 normal = 0, point = 0;
+    float glassDistance = narniaGlass(ro, rd, limit, normal, point);
+    float flicker = 0.97 + 0.020 * sin(t * 6.3) + 0.012 * sin(t * 10.1 + 0.7);
+    if (glassDistance < limit) {
+        float fresnel = pow(1.0 - abs(dot(normal, rd)), 4.0);
+        float soot = smoothstep(3.92, 4.16, point.y) * (0.10 + 0.05 * noise(point.xy * 31.0));
+        float warmth = exp(-dot(point - float3(0, 3.75, 0), point - float3(0, 3.75, 0)) * 6.0);
+        color *= 0.82 - soot;
+        color += float3(0.026, 0.050, 0.073) * (0.25 + fresnel * 1.1);
+        color += float3(0.36, 0.14, 0.023) * warmth * flicker;
+        float edgeReflection = pow(abs(normal.x * 0.7 + normal.z * 0.4), 8.0);
+        color += float3(0.050, 0.065, 0.069) * edgeReflection;
+    }
+    float plane = (0.0 - ro.z) / rd.z;
+    if (plane > 0 && plane < limit) {
+        float3 point = ro + rd * plane;
+        float y = point.y - 3.70;
+        float sway = 0.010 * sin(t * 3.1 + y * 16.0) * smoothstep(-0.07, 0.16, y);
+        float width = max(0.006, 0.040 * sin(clamp((y + 0.075) / 0.25, 0.0, 1.0) * 3.14159265));
+        float flame = exp(-pow((point.x - sway) / width, 2.0) * 1.6) * smoothstep(-0.09, -0.055, y) * (1.0 - smoothstep(0.10, 0.19, y));
+        float core = exp(-pow(point.x / 0.017, 2.0) - pow((y + 0.025) / 0.045, 2.0));
+        color += float3(3.8, 2.1, 0.62) * flame * flicker + float3(3.0, 2.6, 1.5) * core;
+    }
+    return color;
+}
+
+static float3 narniaSnow(float3 ro, float3 rd, float limit, float t, float density, float pixel) {
+    if (rd.z <= 0.001) return 0;
+    float3 color = 0;
+    for (uint layer = 0; layer < 7; ++layer) {
+        float z = layer == 0 ? -7.0 : layer == 1 ? -3.5 : layer == 2 ? 1.0 : layer == 3 ? 7.0 : layer == 4 ? 16.0 : layer == 5 ? 31.0 : 53.0;
+        float d = (z - ro.z) / rd.z;
+        if (d <= 0 || d >= limit) continue;
+        float3 point = ro + rd * d;
+        float cellSize = 0.54 + float(layer) * 0.10;
+        float fall = 0.49 + float(layer) * 0.035;
+        float wind = t * 0.105 + sin(t * 0.23 + float(layer) * 2.1) * 0.15;
+        float2 grid = (point.xy + float2(-wind, t * fall)) / cellSize;
+        float2 cell = floor(grid), local = fract(grid);
+        float seed = float(layer) * 137.19;
+        float random = hash21(cell + seed);
+        if (random > mix(0.18, 0.73, saturate(density))) continue;
+        float2 center = 0.22 + hash22(cell + seed + 19.3) * 0.56;
+        center.x += sin(t * (0.8 + random) + random * 63.0) * 0.10;
+        float2 q = (local - center) * cellSize;
+        q.x += q.y * 0.13;
+        float radius = (0.0045 + pow(hash21(cell + seed + 52), 4.0) * 0.013) * (layer < 2 ? 1.25 : 1.0);
+        float aa = max(0.001, d * pixel * 0.36);
+        float flake = exp(-dot(q / float2(1.0, 1.25), q / float2(1.0, 1.25)) / max(radius * radius + aa * aa, 0.000001));
+        flake *= radius * radius / (radius * radius + aa * aa);
+        float3 delta = point - float3(0, 3.74, 0);
+        float warm = exp(-dot(delta, delta) * 0.065);
+        float3 tint = mix(float3(0.25, 0.37, 0.48), float3(1.0, 0.72, 0.35), warm * 0.86);
+        color += tint * flake * (0.56 + random * 0.46) * (layer == 0 ? 0.72 : 1.0);
+    }
+    return color;
+}
+
+static float3 narniaScene(float2 p, float aspect, float t, constant NightUniforms &u,
+                           texture2d<float> narniaTrees, sampler narniaSampler) {
+    float wide = smoothstep(0.65, 1.70, aspect);
+    float3 camera = float3(-1.45 + 0.65 * sin(t * 0.012), 1.70 + 0.045 * sin(t * 0.019), -9.8 + 0.23 * sin(t * 0.015));
+    float3 target = float3(-0.88 * wide + 0.05 * sin(t * 0.009), 2.12 + 0.025 * sin(t * 0.013), 0.2);
+    float3 forward = normalize(target - camera);
+    float3 right = normalize(cross(forward, float3(0, 1, 0)));
+    float3 up = cross(right, forward);
+    // The horizontal basis points right in world space for a +Z-facing camera.
+    right = -right;
+    up = normalize(cross(forward, right));
+    float3 rd = normalize(forward * 1.35 + right * p.x + up * (p.y - 0.5));
+    float pixel = 1.0 / max(1.0, u.resolution.y);
+    NarniaHit hit = {250.0, float3(0), float3(0, 1, 0), 0};
+    narniaGround(camera, rd, hit);
+    narniaLamp(camera, rd, hit);
+    float3 color = hit.material != 0 ? narniaSurface(hit, rd, t) : narniaSky(rd, t);
+    if (hit.material != 0) {
+        float fog = 1.0 - exp(-max(0.0, hit.distance - 8.0) * 0.018);
+        color = mix(color, float3(0.021, 0.044, 0.074), fog);
+    }
+    float sceneDistance = hit.distance;
+    narniaForest(camera, rd, hit.distance, t, pixel, narniaTrees, narniaSampler, color, sceneDistance);
+    color = narniaLanternLight(color, camera, rd, min(hit.distance, sceneDistance), t);
+    // Modest optical bloom remains tied to the glazed head; the detailed iron
+    // silhouette and the visible flame carry the visual identity of the lamp.
+    float3 light = float3(0, 3.74, 0) - camera;
+    float along = dot(light, rd);
+    float glowDistance2 = dot(light, light) - along * along;
+    if (along > 0 && (along < sceneDistance + 0.7)) {
+        color += float3(0.13, 0.061, 0.013) * exp(-max(0.0, glowDistance2) * 5.7);
+        color += float3(0.018, 0.011, 0.004) * exp(-max(0.0, glowDistance2) * 0.85);
+    }
+    color += narniaSnow(camera, rd, sceneDistance, t, clamp(u.starDensity, 0.25, 1.0), pixel);
+    return max(color, 0.0);
+}
+
+#endif

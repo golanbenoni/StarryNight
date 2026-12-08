@@ -185,10 +185,10 @@ enum VerifyDisplayCare {
                 check(motion.changedTiles >= 32, "Frozen dry Pony image changes across at least two thirds of the frame tiles")
             }
         }
-        check(disabledStable, "All seven frozen scenes stay byte-identical when Display Care is disabled")
-        check(allVary, "All seven scenes change from Display Care with scene animation frozen")
+        check(disabledStable, "All eight frozen scenes stay byte-identical when Display Care is disabled")
+        check(allVary, "All eight scenes change from Display Care with scene animation frozen")
         check(allCapped && capExercised, "Display Care caps actual scene highlights at 0.75 linear while its disabled control remains uncapped")
-        check(allBlack, "All seven scenes become fully black after 20 idle minutes when enabled")
+        check(allBlack, "All eight scenes become fully black after 20 idle minutes when enabled")
         let windowed = try main.render(elapsed: 1200, rotate: true, black: true, presentation: false)
         let rawWindowed = try main.render(elapsed: 0, enabled: false)
         check(windowed.bytes == rawWindowed.bytes, "The product presentation gate leaves the windowed preview on the raw selected scene")

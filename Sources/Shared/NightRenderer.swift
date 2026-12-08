@@ -31,8 +31,8 @@ struct NightUniforms {
 }
 
 enum NightMetalError: LocalizedError {
-    case unavailable, missingLibrary, missingFunctions, missingRegistry, missingPonySign, missingPonyMaterials
-    case invalidRegistry(String), invalidPonySign(String), invalidPonyMaterials(String)
+    case unavailable, missingLibrary, missingFunctions, missingRegistry, missingPonySign, missingPonyMaterials, missingNarniaTrees
+    case invalidRegistry(String), invalidPonySign(String), invalidPonyMaterials(String), invalidNarniaTrees(String)
     var errorDescription: String? {
         switch self {
         case .unavailable: return "This Mac could not start Metal graphics."
@@ -44,6 +44,8 @@ enum NightMetalError: LocalizedError {
         case .invalidPonySign(let detail): return "Starry Night could not load the Prancing Pony sign. \(detail)"
         case .missingPonyMaterials: return "The Prancing Pony materials are missing (PonyMaterials.png). Reinstall the complete app or screensaver."
         case .invalidPonyMaterials(let detail): return "Starry Night could not load the Prancing Pony materials. \(detail)"
+        case .missingNarniaTrees: return "The Narnia woodland textures are missing (NarniaTrees.png). Reinstall the complete app or screensaver."
+        case .invalidNarniaTrees(let detail): return "Starry Night could not load the Narnia woodland textures. \(detail)"
         }
     }
 }
@@ -53,7 +55,7 @@ final class NightGraphics {
     let device: MTLDevice
     let queue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
-    private let ponyPipeline: MTLRenderPipelineState?
+    private let scenePipelines: [UInt32: MTLRenderPipelineState]
     let registryTexture: MTLTexture
     let registrySampler: MTLSamplerState
     let registrySourceURL: URL?
@@ -61,10 +63,12 @@ final class NightGraphics {
     let ponySignSourceURL: URL?
     let ponyMaterialsTexture: MTLTexture
     let ponyMaterialsSourceURL: URL?
+    let narniaTreesTexture: MTLTexture
+    let narniaTreesSourceURL: URL?
 
     init(bundle: Bundle = Bundle(for: NightMetalView.self), libraryURL: URL? = nil,
          fragmentName: String = "nightFragment", registryURL: URL? = nil,
-         ponySignURL: URL? = nil, ponyMaterialsURL: URL? = nil) throws {
+         ponySignURL: URL? = nil, ponyMaterialsURL: URL? = nil, narniaTreesURL: URL? = nil) throws {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else { throw NightMetalError.unavailable }
         self.device = device
@@ -81,8 +85,8 @@ final class NightGraphics {
               let unconfiguredFragment = library.makeFunction(name: fragmentName) else {
             throw NightMetalError.missingFunctions
         }
-        let supportsPonySpecialization = unconfiguredFragment.functionConstantsDictionary["specializedScene"] != nil
-        let fragment = try supportsPonySpecialization
+        let supportsSceneSpecialization = unconfiguredFragment.functionConstantsDictionary["specializedScene"] != nil
+        let fragment = try supportsSceneSpecialization
             ? library.makeFunction(name: fragmentName, constantValues: MTLFunctionConstantValues())
             : unconfiguredFragment
         let descriptor = MTLRenderPipelineDescriptor()
@@ -91,17 +95,19 @@ final class NightGraphics {
         descriptor.fragmentFunction = fragment
         descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm_srgb
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
-        if fragmentName == "nightFragment", supportsPonySpecialization {
-            var scene = UInt32(NightScene.prancingPony.rawValue)
-            let constants = MTLFunctionConstantValues()
-            constants.setConstantValue(&scene, type: .uint, index: 0)
-            let specialized = try library.makeFunction(name: fragmentName, constantValues: constants)
-            descriptor.fragmentFunction = specialized
-            descriptor.label = "Starry Night • Prancing Pony"
-            ponyPipeline = try device.makeRenderPipelineState(descriptor: descriptor)
-        } else {
-            ponyPipeline = nil
+        var specializedPipelines: [UInt32: MTLRenderPipelineState] = [:]
+        if fragmentName == "nightFragment", supportsSceneSpecialization {
+            for choice in [NightScene.prancingPony, .narnia] {
+                var scene = UInt32(choice.rawValue)
+                let constants = MTLFunctionConstantValues()
+                constants.setConstantValue(&scene, type: .uint, index: 0)
+                let specialized = try library.makeFunction(name: fragmentName, constantValues: constants)
+                descriptor.fragmentFunction = specialized
+                descriptor.label = "Starry Night • " + choice.title
+                specializedPipelines[scene] = try device.makeRenderPipelineState(descriptor: descriptor)
+            }
         }
+        scenePipelines = specializedPipelines
 
         // An explicit library's neighboring atlas keeps offline checks on the
         // same resources as the app. Diagnostic libraries live in build/.
@@ -120,6 +126,14 @@ final class NightGraphics {
         if ponyMaterialsSourceURL != nil && (ponyMaterialsTexture.width < 2 || ponyMaterialsTexture.height < 2
             || ponyMaterialsTexture.width % 2 != 0 || ponyMaterialsTexture.height % 2 != 0) {
             throw NightMetalError.invalidPonyMaterials("PonyMaterials.png must contain an evenly divided 2 × 2 atlas.")
+        }
+        narniaTreesSourceURL = Self.resourceURL(named: "NarniaTrees", explicit: narniaTreesURL, libraryURL: libraryURL, bundle: bundle)
+        narniaTreesTexture = try Self.loadTexture(device: device, url: narniaTreesSourceURL, label: "snow-covered woodland trees",
+                                                diagnostic: fragmentName != "nightFragment", missing: .missingNarniaTrees,
+                                                invalid: NightMetalError.invalidNarniaTrees, sRGB: true, diagnosticAlpha: 0)
+        if narniaTreesSourceURL != nil && (narniaTreesTexture.width < 1024 || narniaTreesTexture.height < 1024
+            || narniaTreesTexture.width % 2 != 0 || narniaTreesTexture.height % 2 != 0) {
+            throw NightMetalError.invalidNarniaTrees("NarniaTrees.png must contain an evenly divided 2 × 2 atlas of at least 1024 × 1024 pixels.")
         }
         let samplerDescriptor = MTLSamplerDescriptor()
         samplerDescriptor.label = "Starry Night • filtered scenery atlases"
@@ -142,7 +156,7 @@ final class NightGraphics {
 
     private static func loadTexture(device: MTLDevice, url: URL?, label: String, diagnostic: Bool,
                                     missing: NightMetalError, invalid: (String) -> NightMetalError,
-                                    sRGB: Bool = false) throws -> MTLTexture {
+                                    sRGB: Bool = false, diagnosticAlpha: UInt8 = 255) throws -> MTLTexture {
         if let url {
             do {
                 let texture = try MTKTextureLoader(device: device).newTexture(URL: url, options: [
@@ -166,7 +180,7 @@ final class NightGraphics {
         descriptor.storageMode = device.hasUnifiedMemory ? .shared : .managed
         guard let texture = device.makeTexture(descriptor: descriptor) else { throw NightMetalError.unavailable }
         let neutral: UInt8 = sRGB ? 128 : 0
-        let pixel: [UInt8] = [neutral, neutral, neutral, 255]
+        let pixel: [UInt8] = [neutral, neutral, neutral, diagnosticAlpha]
         pixel.withUnsafeBytes {
             texture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0,
                             withBytes: $0.baseAddress!, bytesPerRow: 4)
@@ -179,12 +193,13 @@ final class NightGraphics {
                 uniforms: NightUniforms) {
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.label = "Night sky, landscape and atmosphere"
-        encoder.setRenderPipelineState(uniforms.scene == UInt32(NightScene.prancingPony.rawValue) ? ponyPipeline ?? pipeline : pipeline)
+        encoder.setRenderPipelineState(scenePipelines[uniforms.scene] ?? pipeline)
         var value = uniforms
         encoder.setFragmentBytes(&value, length: MemoryLayout<NightUniforms>.stride, index: 0)
         encoder.setFragmentTexture(registryTexture, index: 0)
         encoder.setFragmentTexture(ponySignTexture, index: 1)
         encoder.setFragmentTexture(ponyMaterialsTexture, index: 2)
+        encoder.setFragmentTexture(narniaTreesTexture, index: 3)
         encoder.setFragmentSamplerState(registrySampler, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()

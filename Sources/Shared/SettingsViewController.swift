@@ -316,17 +316,18 @@ final class SettingsViewController: NSViewController {
     private func updateLabels() {
         rotateButton?.isEnabled = preferences.displayCare
         blackButton?.isEnabled = preferences.displayCare
-        let densityTitle = preferences.scene == NightScene.prancingPony.rawValue ? "Rain" : "Stars"
+        let scene = NightScene(rawValue: preferences.scene) ?? .alpine
+        let densityTitle = scene.densityControlTitle
         sliderLabels["starDensity"]?.stringValue = densityTitle
         sliders["starDensity"]?.setAccessibilityLabel(densityTitle)
-        sliders["starDensity"]?.toolTip = densityTitle == "Rain" ? "Adjust the rainfall" : "Adjust the star field"
+        sliders["starDensity"]?.toolTip = scene.densityControlHelp
         values["speed"]?.stringValue = String(format: "%.2g×", preferences.speed)
         values["starDensity"]?.stringValue = String(format: "%.0f%%", preferences.starDensity * 100)
         values["brightness"]?.stringValue = String(format: "%.0f%%", preferences.brightness * 100)
-        let hasAurora = preferences.scene == NightScene.alpine.rawValue
+        let hasAurora = scene.supportsAurora
         sliders["aurora"]?.isEnabled = hasAurora
         values["aurora"]?.stringValue = hasAurora ? (preferences.aurora < 0.01 ? "Off" : String(format: "%.0f%%", preferences.aurora * 100)) : "Alpine Lake only"
-        let hasMeteors = (NightScene(rawValue: preferences.scene) ?? .alpine).supportsMeteors
+        let hasMeteors = scene.supportsMeteors
         meteorButton?.isEnabled = hasMeteors
         meteorButton?.toolTip = hasMeteors ? nil : "Available in the landscapes and Starlight City"
     }

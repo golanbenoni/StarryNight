@@ -1,12 +1,12 @@
 import AppKit
 
 // Use reviewed renders of our own Metal scenes, never third-party artwork.
-// swift Scripts/make-scene-thumbnails.swift build/verification-v1.8 Resources
+// swift Scripts/make-scene-thumbnails.swift build/verification Resources
 let args = CommandLine.arguments
 guard args.count == 3 else { fatalError("Pass the verified render directory and resource directory") }
 let source = URL(fileURLWithPath: args[1])
 let output = URL(fileURLWithPath: args[2])
-let names = ["alpine-lake", "desert-dunes", "moonlit-coast", "legacy-starry-night-mature", "starlight-city-night", "starship-tng", "pony-night-rain"]
+let names = ["alpine-lake", "desert-dunes", "moonlit-coast", "legacy-starry-night-mature", "starlight-city-night", "starship-tng", "pony-night-rain", "narnia-lantern-waste"]
 let images = names.map { name -> NSImage in
     guard let image = NSImage(contentsOf: source.appendingPathComponent(name + ".png")) else { fatalError("Missing render: \(name)") }
     return image
@@ -34,4 +34,4 @@ for scale in [1, 2] {
         }
     }
 }
-print("Created seven scene previews and Retina screen saver thumbnails")
+print("Created \(images.count) scene previews and Retina screen saver thumbnails")

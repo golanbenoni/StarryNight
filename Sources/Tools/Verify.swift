@@ -19,6 +19,27 @@ enum VerifyNight {
         precondition(graphics.ponySignTexture.width == 1024 && graphics.ponySignTexture.height == 1024,
                      "Prancing Pony sign must be 1024 × 1024")
         precondition(graphics.ponySignTexture.mipmapLevelCount == 11, "Prancing Pony sign mip chain is incomplete")
+        guard let treeURL = graphics.narniaTreesSourceURL,
+              let treeData = try? Data(contentsOf: treeURL),
+              let treeBitmap = NSBitmapImageRep(data: treeData), treeBitmap.hasAlpha else {
+            fatalError("Narnia requires its transparent woodland atlas")
+        }
+        var treeCoverage: [[String: Any]] = []
+        let tileWidth = treeBitmap.pixelsWide / 2
+        let tileHeight = treeBitmap.pixelsHigh / 2
+        for tile in 0..<4 {
+            var empty = 0, solid = 0
+            for y in 0..<32 { for x in 0..<32 {
+                let px = (tile % 2) * tileWidth + (x * 2 + 1) * tileWidth / 64
+                let py = (tile / 2) * tileHeight + (y * 2 + 1) * tileHeight / 64
+                let alpha = treeBitmap.colorAt(x: px, y: py)?.alphaComponent ?? 0
+                if alpha < 0.02 { empty += 1 }
+                if alpha > 0.5 { solid += 1 }
+            } }
+            precondition(empty > 256 && solid > 4, "Each Narnia atlas cell must contain a visible tree on transparent space")
+            treeCoverage.append(["cell": tile, "transparentSamples": empty, "treeSamples": solid])
+        }
+        precondition(graphics.narniaTreesTexture.mipmapLevelCount > 1, "Narnia woodland mip chain is missing")
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb,
                                                                  width: width, height: height,
                                                                  mipmapped: false)
@@ -56,9 +77,18 @@ enum VerifyNight {
             try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent(name))
         }
         var results: [[String: Any]] = []
-        let names = ["alpine-lake", "desert-dunes", "moonlit-coast", "legacy-starry-night", "starlight-city", "starship-tng", "prancing-pony"]
+        let names = ["alpine-lake", "desert-dunes", "moonlit-coast", "legacy-starry-night", "starlight-city", "starship-tng", "prancing-pony", "narnia-lantern-waste"]
         precondition(names.count == NightScene.allCases.count, "Render checks and scene choices disagree")
-        for scene in 0..<names.count {
+        let scenes: [Int]
+        if arguments.contains("--scene") {
+            guard let selected = Int(value("--scene", "")), names.indices.contains(selected) else {
+                fatalError("--scene must be an existing scene identifier (0…\(names.count - 1))")
+            }
+            scenes = [selected]
+        } else {
+            scenes = Array(names.indices)
+        }
+        for scene in scenes {
             var preferences = NightPreferences()
             preferences.scene = scene
             _ = try render(preferences, time: 12)
@@ -132,6 +162,33 @@ enum VerifyNight {
                     try savePNG(pixels(), name: "starship-tng-\(Int(time)).png")
                 }
             }
+            if scene == NightScene.narnia.rawValue {
+                // Snowfall is a real scene control, independent of the camera.
+                var sparse = preferences
+                sparse.starDensity = 0.25
+                _ = try render(sparse, time: 12)
+                let sparseSnow = pixels()
+                var dense = preferences
+                dense.starDensity = 1
+                _ = try render(dense, time: 12)
+                let denseSnow = pixels()
+                var snowChanged = 0
+                for i in stride(from: 0, to: sparseSnow.count, by: 4) {
+                    let delta = abs(Int(sparseSnow[i]) - Int(denseSnow[i]))
+                        + abs(Int(sparseSnow[i+1]) - Int(denseSnow[i+1]))
+                        + abs(Int(sparseSnow[i+2]) - Int(denseSnow[i+2]))
+                    if delta > 3 { snowChanged += 1 }
+                }
+                guard snowChanged > width * height / 2000 else {
+                    fatalError("Narnia's Snowfall control did not change the rendered snow")
+                }
+                try savePNG(sparseSnow, name: "narnia-light-snow.png")
+                try savePNG(denseSnow, name: "narnia-heavy-snow.png")
+                for time: Float in [0, 90, 300, 900, 3600] {
+                    _ = try render(preferences, time: time)
+                    try savePNG(pixels(), name: "narnia-lantern-waste-\(Int(time)).png")
+                }
+            }
             var durations: [Double] = []
             for frame in 0..<24 {
                 durations.append(try render(preferences, time: 24 + Float(frame) / 60))
@@ -149,6 +206,10 @@ enum VerifyNight {
             print("\(names[scene]): \(width)×\(height), median GPU \(String(format: "%.2f", median)) ms, animated \(String(format: "%.1f", Double(changedPixels) * 100 / Double(width * height)))%")
         }
         let report: [String: Any] = ["device": graphics.device.name, "scenes": results,
+                                     "narniaTrees": ["width": graphics.narniaTreesTexture.width,
+                                                     "height": graphics.narniaTreesTexture.height,
+                                                     "mipLevels": graphics.narniaTreesTexture.mipmapLevelCount,
+                                                     "coverage": treeCoverage],
                                      "ponySign": ["source": graphics.ponySignSourceURL?.path ?? "", "width": graphics.ponySignTexture.width,
                                                   "height": graphics.ponySignTexture.height, "mipLevels": graphics.ponySignTexture.mipmapLevelCount],
                                      "note": "Offscreen GPU timings, not a measurement of the screen saver host's presentation rate."]

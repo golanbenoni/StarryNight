@@ -80,6 +80,16 @@ cp "$MATERIALS" "$STAGING_DIR/PonyMaterials.png"
 cp "$STAGING_DIR/PonyMaterials.png" "$SAVER/Contents/Resources/"
 cp "$STAGING_DIR/PonyMaterials.png" "$APP/Contents/Resources/"
 
+echo "Bundling the snow-covered woodland atlas…"
+NARNIA_TREES="$PROJECT_DIR/Resources/NarniaTrees.png"
+if [[ ! -f "$NARNIA_TREES" ]]; then
+    echo "Missing Resources/NarniaTrees.png. Restore the woodland atlas before building." >&2
+    exit 1
+fi
+cp "$NARNIA_TREES" "$STAGING_DIR/NarniaTrees.png"
+cp "$STAGING_DIR/NarniaTrees.png" "$SAVER/Contents/Resources/"
+cp "$STAGING_DIR/NarniaTrees.png" "$APP/Contents/Resources/"
+
 SHARED=("$PROJECT_DIR"/Sources/Shared/*.swift)
 SAVER_SOURCES=("$PROJECT_DIR"/Sources/Saver/*.swift)
 APP_SOURCES=("$PROJECT_DIR"/Sources/App/*.swift)
@@ -120,5 +130,6 @@ mv "$APP" "$BUILD_DIR/Starry Night.app"
 cp "$STAGING_DIR/RegistryAtlas.png" "$BUILD_DIR/RegistryAtlas.png"
 cp "$STAGING_DIR/PrancingPonySign.png" "$BUILD_DIR/PrancingPonySign.png"
 cp "$STAGING_DIR/PonyMaterials.png" "$BUILD_DIR/PonyMaterials.png"
+cp "$STAGING_DIR/NarniaTrees.png" "$BUILD_DIR/NarniaTrees.png"
 echo "Built: $BUILD_DIR/Starry Night.app"
 echo "Built: $BUILD_DIR/Starry Night.saver"

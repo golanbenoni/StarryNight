@@ -1,12 +1,12 @@
 # Starry Night
 
-A native Mac screensaver with seven animated scenes: Alpine Lake, Desert Dunes, Moonlit Coast, Legacy Starry Night, Starlight City, Starship · TNG, and The Prancing Pony. The companion app provides a large live preview and settings.
+A native Mac screensaver with eight animated scenes: Alpine Lake, Desert Dunes, Moonlit Coast, Legacy Starry Night, Starlight City, Starship · TNG, The Prancing Pony, and Narnia · Lantern Waste. The companion app provides a large live preview and settings.
 
-**[Download Starry Night 1.9.2 for Mac](https://github.com/golanbenoni/StarryNight/releases/download/v1.9.2/StarryNight-1.9.2.zip)** · **[Website and scene gallery](https://www.benonionline.com/apps/starry-night/)** · [All releases](https://github.com/golanbenoni/StarryNight/releases)
+**[Download Starry Night 1.10.0 for Mac](https://github.com/golanbenoni/StarryNight/releases/download/v1.10.0/StarryNight-1.10.0.zip)** · **[Website and scene gallery](https://www.benonionline.com/apps/starry-night/)** · [All releases](https://github.com/golanbenoni/StarryNight/releases)
 
 ![The Prancing Pony scene, rendered by Starry Night](docs/images/prancing-pony.jpg)
 
-The scenery is drawn directly by Metal at the display’s full pixel resolution, including Retina displays. Stars, moonlight, atmospheric color, and landscape detail are generated on the GPU; there are no looping video files or downloaded assets.
+The scenery is drawn directly by Metal at the display’s full pixel resolution, including Retina displays. Procedural geometry, original material and tree atlases, animated weather, and lighting are combined on the GPU. There are no looping videos, and scenery assets are bundled for offline use.
 
 ## Install and use
 
@@ -25,9 +25,9 @@ To install both bundles for your Mac account from the project folder:
 
 The app goes in `~/Applications`; the screensaver goes in `~/Library/Screen Savers`. Existing installations are backed up under `~/Library/Application Support/Starry Night/Backups` before replacement. Installation does not change your selected screensaver or when it starts.
 
-Choose a scene and adjust animation speed, star density, brightness, and frame rate. In The Prancing Pony, the Stars control becomes Rain and changes rainfall density; Motion also controls the slow cinematic camera journey through Bree. Aurora is available in Alpine Lake, and shooting stars are available in the landscapes and Starlight City. Settings are shared between the preview app and screensaver. Scroll the controls to reach every option. Lower the frame rate for less GPU work while keeping the display’s full resolution.
+Choose a scene and adjust animation speed, star density, brightness, and frame rate. In The Prancing Pony, the Stars control becomes Rain and changes rainfall density; Motion also controls the slow cinematic camera journey through Bree. In Narnia it becomes Snowfall, while Motion changes the snow and camera pace. Aurora is available in Alpine Lake, and shooting stars are available in the landscapes and Starlight City. Settings are shared between the preview app and screensaver. Scroll the controls to reach every option. Lower the frame rate for less GPU work while keeping the display’s full resolution.
 
-macOS displays one **Starry Night** tile for the collection. Select it and click **Options…** to choose any of the seven scenes, each shown with its own preview image. On macOS 27, open **System Settings → Wallpaper → Screen Saver… → Custom → Other → Show All** and scroll down if needed. The scene selected in Options or the companion app starts the next screen saver session. The bundled `thumbnail.png` and Retina `thumbnail@2x.png` provide the collection’s native grid image.
+macOS displays one **Starry Night** tile for the collection. Select it and click **Options…** to choose any of the eight scenes, each shown with its own preview image. On macOS 27, open **System Settings → Wallpaper → Screen Saver… → Custom → Other → Show All** and scroll down if needed. The scene selected in Options or the companion app starts the next screen saver session. The bundled `thumbnail.png` and Retina `thumbnail@2x.png` provide the collection’s native grid image.
 
 If an older installation left a blue placeholder thumbnail, macOS 27 can keep that cached image after an update. Close System Settings, then run `xcrun swift Scripts/repair-thumbnail.swift` from the source project and reopen the picker. This tool backs up and replaces only Starry Night’s own thumbnail entry. It leaves the other screen savers and system services alone.
 
@@ -135,6 +135,19 @@ Research used primary production and graphics sources:
 
 The miniature supports a closer visual interpretation, not an exact survey of the filmed exterior. No movie frame, miniature photograph, or copied prop texture is packaged. The project retains the original generated surface atlas as `Resources/PonyMaterials.png` and its built-in image-generation prompt as `Resources/PonyMaterials-prompt.txt`.
 
+## Narnia · Lantern Waste
+
+Version 1.10 adds a winter woodland inspired by *The Lion, the Witch and the Wardrobe*. A solitary gaslamp lights the snow beneath layered, snow-covered trees. Falling flakes, restrained flame movement, drifting haze, and a slow camera move animate the scene. **Snowfall** adjusts the flakes; **Motion** changes the animation pace. The scene renders at native resolution and participates in Display Care, scene rotation, dimming, and the timed fade to black.
+
+![Narnia: Lantern Waste, captured from the animated Metal scene](docs/images/narnia-lantern-waste.jpg)
+
+The research distinguishes production evidence from creative choices:
+
+- The [2005 Disney/Walden production notes, printed pages 37–38](https://scrapes.rocketprogrammer.me/go-60de6c82-be11-98e1-4d6c-c65a234eee95.disney.io/disneypictures/narnia/NARNIA_PressKit_FIN2.pdf#page=39) describe Roger Ford's London lamppost casting, authentic gas fitting, and spreading cast-iron roots. They document a woodland made with more than 225 trees to resemble Eastern European forests. The accompanying photograph informs the slender post, tapered lantern, cap and finial, branch snow, and cool forest lighting.
+- [Lewis's own account of the story's beginnings](https://cslewisofficial.substack.com/p/it-all-began-with-a-picture), excerpted from *Of Other Worlds* by the official C.S. Lewis publication, identifies snowy woodland as part of his original inspiration.
+
+The exact lamp dimensions, individual trees, glass construction, lighting values, weather timing, and camera route are artistic approximations. Original transparent tree artwork was created with the built-in image generator; [the generation prompt](Resources/NarniaTrees-prompt.txt) accompanies [the atlas](Resources/NarniaTrees.png). The forest layers are placed in world space and lit by the renderer; the lamp, ground, weather, and camera are animated code. This is an independently rendered fan interpretation; film stills, prop scans, original illustrations, footage, and music are not bundled.
+
 ## Build
 
 Requires macOS 13 or later, a Metal-capable Mac, and Xcode with its Metal toolchain installed.
@@ -153,7 +166,7 @@ To create a ZIP containing the universal app, screensaver, and this guide:
 ./Scripts/package.sh
 ```
 
-The archive is written to `dist/StarryNight-1.9.2.zip`.
+The archive is written to `dist/StarryNight-1.10.0.zip`.
 
 ## Verify rendering
 
@@ -161,7 +174,7 @@ The archive is written to `dist/StarryNight-1.9.2.zip`.
 ./Scripts/verify.sh
 ```
 
-This renders all seven scenes offscreen at 3024 × 1986, checks that visible pixels change as time advances, and records GPU render times. It also checks the legacy scene’s light buildup and black background, samples several starship camera positions, briefly opens a test window to load the actual screensaver bundle, checks its options and stop/resume behavior, and opens the companion app for a short startup check. Your selected screensaver is unchanged. PNG previews and a JSON report are written to `build/verification`. The timings measure GPU rendering rather than the screensaver host’s displayed frame rate. Pass `--width 3840 --height 2160` to check another resolution.
+This renders all eight scenes offscreen at 3024 × 1986, checks that visible pixels change as time advances, and records GPU render times. It also checks the legacy scene’s light buildup and black background, samples several starship camera positions, checks Narnia's Snowfall control and long-running camera views, briefly opens a test window to load the actual screensaver bundle, checks its options and stop/resume behavior, and opens the companion app for a short startup check. Your selected screensaver is unchanged. PNG previews and a JSON report are written to `build/verification`. The timings measure GPU rendering rather than the screensaver host’s displayed frame rate. Pass `--width 3840 --height 2160` to check another resolution.
 
 Additional phase checks cover the city’s dawn/day/dusk/night views, isolated household and office ON/OFF states, and the starship’s charge, stretch, departure, warp, and return. They write PNGs and a JSON report under `build/verification/phases`. Add `--movies` to export a city time-lapse and a real-time warp-sequence preview when ffmpeg is installed; these movies are verification outputs and are not used by the screensaver.
 
@@ -169,7 +182,7 @@ Model inspection also produces parallel top, bottom, side, and front views at th
 
 Bree camera checks sample the actual Metal path at 1,441 quarter-second positions across the full six-minute loop. They check building and ground clearance, steady camera speed and turns, a level horizon, the loop seam, changing viewpoints and the movement of fixed window/sign locations across the image. Keyframes every 15 scene seconds support visual review. Town checks cover the added houses' closed geometry and foundations, and sample the actual scene across the camera's lower horizon every five seconds to detect empty continuations. A frozen version 1.7 scene serves as a negative control for the previously open views. The independent `Sources/Tools/AuditBreeLayout.py` check also verifies street clearance, building intersections, roof visibility bounds and the camera envelope using the declared layout; its report is written to `build/verification/bree-layout-audit.json`. With `--movies`, the inn tool exports a 30-second preview at normal speed and a separately named 60-second overview of the complete path at 6× speed. The overview also accelerates weather; the app uses the selected Motion speed.
 
-Display Care checks freeze scene animation while advancing only the independent care clock. They verify broad image movement, disabled byte-identical controls for all seven scenes, the actual output cap and dimming, scene-switch fades, the optional twenty-minute black output, whole-pixel legacy movement, presentation context, and clock pause/resume/reset behavior. These establish renderer behavior rather than physical burn-in prevention. Evidence is written under `build/verification/display-care`.
+Display Care checks freeze scene animation while advancing only the independent care clock. They verify broad image movement, disabled byte-identical controls for all eight scenes, the actual output cap and dimming, scene-switch fades, the optional twenty-minute black output, whole-pixel legacy movement, presentation context, and clock pause/resume/reset behavior. These establish renderer behavior rather than physical burn-in prevention. Evidence is written under `build/verification/display-care`.
 
 ## Project layout
 
@@ -180,6 +193,6 @@ Display Care checks freeze scene animation while advancing only the independent 
 
 ## Credits
 
-Created by Golan Ben-Oni. The animated scenery, drawings, material atlas, and code are independently produced for this project. The Starship · TNG and Prancing Pony scenes are unofficial fan interpretations; the project is not affiliated with or endorsed by the owners of *Star Trek* or *The Lord of the Rings*. Those names and underlying fictional designs remain with their respective owners.
+Created by Golan Ben-Oni. The animated scenery, drawings, material atlas, and code are independently produced for this project. The Starship · TNG, Prancing Pony, and Narnia scenes are unofficial fan interpretations; the project is not affiliated with or endorsed by the owners of *Star Trek*, *The Lord of the Rings*, or *The Chronicles of Narnia*. Those names and underlying fictional designs remain with their respective owners.
 
 The scenery runs locally without an account or internet connection. Optional weather needs internet access; optional calendar information comes from the Mac’s Calendar store. Starry Night does not send calendar contents to a server; account syncing remains managed by macOS.
