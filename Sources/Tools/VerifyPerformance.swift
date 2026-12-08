@@ -52,7 +52,7 @@ private final class PerformanceLibrary {
         self.library = try device.makeLibrary(URL: url)
         let loader = MTKTextureLoader(device: device)
         let directory = resources
-        textures = try ["RegistryAtlas", "PrancingPonySign", "PonyMaterials", "NarniaTrees"].enumerated().map { index, name in
+        textures = try ["RegistryAtlas", "PrancingPonySign", "PonyMaterials", "NarniaTrees", "HillValleyMaterials"].enumerated().map { index, name in
             try loader.newTexture(URL: directory.appendingPathComponent(name + ".png"), options: [
                 .SRGB: index >= 2, .origin: MTKTextureLoader.Origin.topLeft.rawValue,
                 .generateMipmaps: true, .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),

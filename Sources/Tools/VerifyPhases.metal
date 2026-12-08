@@ -384,3 +384,81 @@ fragment float4 verifyDisplayCareBounds(NightVertexOut in [[stage_in]],
     return float4(zoom >= 1.0 && zoom <= 1.03501 ? 1.0 : 0.0,
                   covered ? 1.0 : 0.0, boundedDrift ? 1.0 : 0.0, 1.0);
 }
+
+// BTTF inspection calls the exact product geometry and material shader. Four
+// parallel car projections share a fixed six-metre square, never auto-fitted.
+// Front=-Z, above=+Y, side=-X in car-local coordinates; courthouse span=32 m.
+static NarniaHit verifyBTTFModelHit(NightVertexOut in, constant NightUniforms &u,
+                                    thread float3 &rd, thread bool &court) {
+    uint view=uint(u.reserved0+.5);court=view==5u;
+    float2 screen=(in.position.xy-u.resolution*.5)/u.resolution.y;
+    float3 ro;
+    if(court) {ro=float3(screen.x*32.,6.4-screen.y*32.,-12.);rd=float3(0,0,1);}
+    else {
+        screen*=6.;
+        if(view==0u) {ro=float3(-screen.x,1.5-screen.y,-8.);rd=float3(0,0,1);}
+        else if(view==1u) {ro=float3(screen.x,1.5-screen.y,8.);rd=float3(0,0,-1);}
+        else if(view==2u) {ro=float3(-8.,1.5-screen.y,screen.x);rd=float3(1,0,0);}
+        else if(view==3u) {ro=float3(screen.x,8.,screen.y);rd=float3(0,-1,0);}
+        else {
+            ro=float3(-4.,2.35,-6.);
+            float3 forward=normalize(float3(0,.82,.1)-ro);
+            float3 right=normalize(cross(forward,float3(0,1,0))),up=cross(right,forward);
+            rd=normalize(forward*1.05+right*(screen.x/6.)-up*(screen.y/6.));
+        }
+        ro=btfCarWorldDirection(ro)+float3(btfCarX(22.),0,-.5);
+        rd=btfCarWorldDirection(rd);
+    }
+    NarniaHit h={500.,float3(0),float3(0),0};
+    if(court)btfCourthouse(ro,rd,h);else btfCar(ro,rd,btfCarX(22.),h);
+    return h;
+}
+
+static uint verifyBTTFMaterialGroup(NarniaHit h,bool court) {
+    uint m=h.material;
+    if(court) {
+        if(m==2u)return 1u;if(m==3u)return 2u;if(m==52u)return 3u;
+        if(m==54u)return 4u;if(m==4u)return 5u;if(m==6u)return 6u;return 2u;
+    }
+    float3 p=btfCarLocalPoint(h.point,btfCarX(22.));
+    if(m==43u||(m==70u&&p.y<.70))return 1u; // Stock panels/fascia, not film gear.
+    if(m==41u)return 2u;if(m==42u)return 3u;
+    // Polish is also used on the hook and machinery. Isolate wheel parts by
+    // their real hit location instead of treating every polished item as a rim.
+    for(uint axle=0;axle<2u;++axle) {
+        float3 c=btfCarWheelCenter(axle);
+        if(abs(p.x)>.70&&length(p.yz-c.yz)<btfCarWheelRadius(axle)+.005
+           &&(m==40u||m==66u||m==67u||m==61u||m==47u))return 4u;
+    }
+    return 5u;
+}
+
+static float4 verifyBTTFModelColor(NightVertexOut in,constant NightUniforms &u,
+                                   texture2d<float> materials,sampler smp,bool mask) {
+    float3 rd;bool court;
+    NarniaHit h=verifyBTTFModelHit(in,u,rd,court);
+    if(h.material==0u)return float4(0,0,0,1);
+    float3 color=btfSurface(h,rd,22.,22.,0.,materials,smp,1./u.resolution.y);
+    bool valid=isfinite(h.distance)&&h.distance>.001&&all(isfinite(h.point))
+        &&all(isfinite(h.normal))&&abs(length(h.normal)-1.)<.05&&all(isfinite(color));
+    if(!valid)return float4(1,1,1,1); // Code 7: invalid geometry/material output.
+    if(mask) {
+        uint group=verifyBTTFMaterialGroup(h,court);
+        return float4(float(group&1u),float((group>>1u)&1u),float((group>>2u)&1u),1);
+    }
+    color*=max(.15,u.exposure);
+    return float4(max(color/(1.+color*.22),0.),1);
+}
+
+fragment float4 verifyBTTFModel(NightVertexOut in [[stage_in]],
+                                constant NightUniforms &u [[buffer(0)]],
+                                texture2d<float> materials [[texture(4)]],
+                                sampler smp [[sampler(0)]]) {
+    return verifyBTTFModelColor(in,u,materials,smp,false);
+}
+fragment float4 verifyBTTFModelMask(NightVertexOut in [[stage_in]],
+                                    constant NightUniforms &u [[buffer(0)]],
+                                    texture2d<float> materials [[texture(4)]],
+                                    sampler smp [[sampler(0)]]) {
+    return verifyBTTFModelColor(in,u,materials,smp,true);
+}

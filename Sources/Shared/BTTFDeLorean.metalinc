@@ -1,0 +1,361 @@
+// Original analytic reconstruction of the 1955-climax time machine. The bare
+// DMC-12 follows its owner's manual: 4213 x 1856 x 1140 mm; wheelbase 2410 mm.
+// Local +Z points aft, +Y up. Exposed film hardware extends the stock envelope.
+#ifndef STARRY_NIGHT_BTTF_DELOREAN
+#define STARRY_NIGHT_BTTF_DELOREAN
+
+static float3 btfCarLocalPoint(float3 world,float x) {
+    float3 q=world-float3(x,0,-.5); return float3(q.z,q.y,-q.x);
+}
+static float3 btfCarLocalDirection(float3 d) { return float3(d.z,d.y,-d.x); }
+static float3 btfCarWorldDirection(float3 d) { return float3(-d.z,d.y,d.x); }
+static float3 btfCarWheelCenter(uint axle) { return float3(0,axle==0?.295:.3375,axle==0?-1.205:1.205); }
+static float btfCarWheelRadius(uint axle) { return axle==0?.295:.3375; }
+// The sheet panels have a continuous soft crown. The hit geometry retains
+// the factory outline while this optional shading normal avoids broad flat
+// reflection bands between the small analytic surface facets.
+static float3 btfCarSmoothSteelNormal(float3 p,float3 n) {
+    if(n.y>.65&&p.z<-.917&&p.z>-2.05&&abs(p.x)<.79&&p.y<.73) {
+        float f=saturate((p.z+2.045)/1.127);
+        float slope=max(.015,(.3065-.3110*f)/1.127);
+        return normalize(float3(p.x*.018,1,-slope));
+    }
+    if(abs(p.x)>.74&&p.y>.505&&p.y<.765&&abs(n.x)>.20) {
+        float bend=saturate((p.y-.505)/.235)*1.40;
+        return normalize(float3(sign(p.x)*cos(bend),sin(bend),n.z*.35));
+    }
+    return n;
+}
+static bool btfCarInsideArch(float3 p) {
+    for(uint axle=0;axle<2;++axle)
+        if(length(p.yz-btfCarWheelCenter(axle).yz)<btfCarWheelRadius(axle)+.033)return true;
+    return false;
+}
+static void btfCarPanel(float3 ro,float3 rd,float3 a,float3 b,float3 c,float3 d,
+                         uint material,bool cutArches,thread NarniaHit &h) {
+    NarniaHit next={h.distance,float3(0),float3(0),0};
+    narniaQuad(ro,rd,a,b,c,d,material,next);
+    if(next.material!=0&&(!cutArches||!btfCarInsideArch(next.point)))h=next;
+}
+static void btfCarTube(float3 ro,float3 rd,float3 a,float3 b,float radius,uint material,thread NarniaHit &h) {
+    narniaCylinder(ro,rd,a,b,radius,radius,material,h);
+}
+static void btfCarOutline(float3 ro,float3 rd,float3 a,float3 b,float3 c,float3 d,
+                           float radius,uint material,thread NarniaHit &h) {
+    btfCarTube(ro,rd,a,b,radius,material,h);btfCarTube(ro,rd,b,c,radius,material,h);
+    btfCarTube(ro,rd,c,d,radius,material,h);btfCarTube(ro,rd,d,a,radius,material,h);
+}
+static void btfCarRing(float3 ro,float3 rd,float x,float2 center,float inner,float outer,
+                       float side,uint material,thread NarniaHit &h) {
+    if(abs(rd.x)<.000001)return;
+    float d=(x-ro.x)/rd.x;
+    if(d<=.001||d>=h.distance)return;
+    float3 p=ro+rd*d;float r=length(p.yz-center);
+    if(r>=inner&&r<=outer)h={d,p,float3(side,0,0),material};
+}
+
+static void btfDeLoreanWheel(float3 ro,float3 rd,float side,uint axle,thread NarniaHit &h) {
+    float3 c=btfCarWheelCenter(axle);float radius=btfCarWheelRadius(axle),width=axle==0?.195:.245;
+    float inner=.795-width*.5,outer=.795+width*.5;
+    if(!narniaBounds(ro,rd,float3(side<0?-outer-.02:inner-.02,c.y-radius-.01,c.z-radius-.01),
+        float3(side<0?-inner+.02:outer+.02,c.y+radius+.01,c.z+radius+.01),h.distance))return;
+    float3 a=float3(side*(inner+.029),c.y,c.z),b=float3(side*(outer-.025),c.y,c.z);
+    narniaCylinder(ro,rd,a,b,radius,radius,42,h);
+    narniaCylinder(ro,rd,float3(side*inner,c.y,c.z),a,radius*.87,radius,42,h);
+    narniaCylinder(ro,rd,b,float3(side*outer,c.y,c.z),radius,radius*.86,42,h);
+    float rim=axle==0?.1778:.1905,face=side*(outer+.002);
+    narniaCylinder(ro,rd,float3(face-side*.024,c.y,c.z),float3(face,c.y,c.z),rim,rim,67,h);
+    btfCarRing(ro,rd,face+side*.012,c.yz,rim*.922,rim,side,66,h);
+    // Only neighboring fins can meet a given ray. The conservative angular
+    // margin grows for grazing rays; their worst case still checks all forty.
+    float faceDistance=abs(rd.x)>.000001?(face+side*.009-ro.x)/rd.x:0;
+    float2 facePoint=(ro+rd*faceDistance).yz-c.yz;
+    int nearest=int(floor(atan2(facePoint.y,facePoint.x)/.157079633));
+    float shift=.009*length(rd.yz)/max(.0001,abs(rd.x));
+    float margin=asin(clamp(shift/max(.02,length(facePoint)),0.0,1.0));
+    int reach=min(20,int(ceil(margin/.157079633))+1);
+    int count=min(40,reach*2+1);
+    // Separate swept radial fins, with real recessed dark openings between.
+    for(int fin=0;fin<count;++fin) {
+        float angle=float(nearest-reach+fin)*.157079633;
+        float a0=angle-.026,a1=angle+.026,b0=angle+.065,b1=angle+.114;
+        narniaQuad(ro,rd,float3(face+side*.006,c.y+cos(a0)*rim*.35,c.z+sin(a0)*rim*.35),
+            float3(face+side*.006,c.y+cos(a1)*rim*.35,c.z+sin(a1)*rim*.35),
+            float3(face+side*.012,c.y+cos(b1)*rim*.925,c.z+sin(b1)*rim*.925),
+            float3(face+side*.012,c.y+cos(b0)*rim*.925,c.z+sin(b0)*rim*.925),66,h);
+    }
+    narniaCylinder(ro,rd,float3(face+side*.012,c.y,c.z),float3(face+side*.020,c.y,c.z),rim*.35,rim*.35,40,h);
+    narniaCylinder(ro,rd,float3(face+side*.021,c.y,c.z),float3(face+side*.022,c.y,c.z),.029,.029,47,h);
+    for(uint bolt=0;bolt<4;++bolt) {
+        float angle=float(bolt)*1.57079633+.785398;
+        float3 p=float3(face+side*.022,c.y+cos(angle)*.043,c.z+sin(angle)*.043);
+        narniaCylinder(ro,rd,p-side*float3(.005,0,0),p+side*float3(.003,0,0),.008,.008,61,h);
+    }
+}
+
+static void btfDeLoreanBody(float3 ro,float3 rd,thread NarniaHit &h) {
+    narniaBox(ro,rd,float3(-.69,.18,-1.88),float3(.69,.29,1.91),47,h);
+    const float z[7]={-2.045,-1.58,-.87,.10,.76,1.60,2.035};
+    const float w[7]={.825,.894,.928,.928,.928,.905,.848};
+    const float y[7]={.535,.635,.690,.704,.711,.735,.680};
+    for(uint si=0;si<2;++si) {
+        float side=si==0?-1.0:1.0;
+        for(uint k=0;k<6;++k) {
+            float z0=z[k],z1=z[k+1],w0=w[k],w1=w[k+1],y0=y[k],y1=y[k+1];
+            btfCarPanel(ro,rd,float3(side*w0,.505,z0),float3(side*w1,.505,z1),
+                float3(side*(w1-.047),y1,z1),float3(side*(w0-.047),y0,z0),43,true,h);
+            btfCarPanel(ro,rd,float3(side*(w0-.075),.245,z0),float3(side*(w1-.075),.245,z1),
+                float3(side*w1,.505,z1),float3(side*w0,.505,z0),43,true,h);
+            btfCarPanel(ro,rd,float3(side*(w0-.047),y0,z0),float3(side*(w1-.047),y1,z1),
+                float3(side*(w1-.16),y1+.021,z1),float3(side*(w0-.16),y0+.021,z0),43,true,h);
+            btfCarPanel(ro,rd,float3(side*(w0-.007),.466,z0),float3(side*(w1-.007),.466,z1),
+                float3(side*(w1+.004),.505,z1),float3(side*(w0+.004),.505,z0),47,true,h);
+        }
+        // The arch openings expose full curved liner returns, not tires
+        // intersecting an opaque rectangular stainless side panel.
+        for(uint axle=0;axle<2;++axle) {
+            float3 c=btfCarWheelCenter(axle);float r=btfCarWheelRadius(axle)+.033;
+            if(!narniaBounds(ro,rd,float3(side<0?-.96:.68,0,c.z-r-.07),
+                float3(side<0?-.68:.96,c.y+r+.055,c.z+r+.07),h.distance))continue;
+            for(uint i=0;i<14;++i) {
+                float a=float(i)/14.0*3.14159265,b=float(i+1)/14.0*3.14159265;
+                float2 p0=c.yz+float2(sin(a),cos(a))*r,p1=c.yz+float2(sin(b),cos(b))*r;
+                float2 p2=c.yz+float2(sin(b),cos(b))*(r+.018),p3=c.yz+float2(sin(a),cos(a))*(r+.018);
+                narniaQuad(ro,rd,float3(side*.925,p0),float3(side*.925,p1),float3(side*.705,p1),float3(side*.705,p0),67,h);
+                narniaQuad(ro,rd,float3(side*.928,p0),float3(side*.928,p1),float3(side*.927,p2),float3(side*.927,p3),43,h);
+            }
+        }
+        btfCarPanel(ro,rd,float3(side*.855,.197,-.84),float3(side*.855,.197,.83),
+            float3(side*.883,.265,.83),float3(side*.883,.265,-.84),47,false,h);
+        btfCarTube(ro,rd,float3(side*.890,.686,-.88),float3(side*.930,.515,-.69),.005,62,h);
+        btfCarTube(ro,rd,float3(side*.930,.515,-.69),float3(side*.870,.253,-.54),.005,62,h);
+        btfCarTube(ro,rd,float3(side*.870,.253,-.54),float3(side*.870,.253,.63),.005,62,h);
+        btfCarTube(ro,rd,float3(side*.870,.253,.63),float3(side*.930,.515,.91),.005,62,h);
+        btfCarTube(ro,rd,float3(side*.930,.515,.91),float3(side*.886,.715,1.02),.005,62,h);
+        narniaBox(ro,rd,float3(side*.935-.007,.438,.55),float3(side*.935+.007,.466,.69),47,h);
+        narniaCylinder(ro,rd,float3(side*.884,.648,.76),float3(side*.895,.648,.76),.013,.013,61,h);
+    }
+    // Long, gently crowned hood shares its exact boundary with both fenders.
+    const float hoodZ[3]={-2.045,-1.58,-.918};
+    const float hoodW[3]={.665,.734,.764},hoodY[3]={.556,.656,.707};
+    for(uint lengthStrip=0;lengthStrip<2;++lengthStrip)for(uint strip=0;strip<4;++strip) {
+        float a=float(strip)/4.0,b=float(strip+1)/4.0,c0=.008*(1-abs(a*2-1)),c1=.008*(1-abs(b*2-1));
+        uint k=lengthStrip;
+        narniaQuad(ro,rd,float3(mix(-hoodW[k],hoodW[k],a),hoodY[k]+c0,hoodZ[k]),
+            float3(mix(-hoodW[k],hoodW[k],b),hoodY[k]+c1,hoodZ[k]),
+            float3(mix(-hoodW[k+1],hoodW[k+1],b),hoodY[k+1]+c1,hoodZ[k+1]),
+            float3(mix(-hoodW[k+1],hoodW[k+1],a),hoodY[k+1]+c0,hoodZ[k+1]),43,h);
+    }
+    narniaQuad(ro,rd,float3(-.76,.754,1.30),float3(.76,.754,1.30),
+        float3(.72,.705,2.03),float3(-.72,.705,2.03),67,h);
+    narniaQuad(ro,rd,float3(-.825,.535,-2.046),float3(.825,.535,-2.046),
+        float3(.853,.329,-2.1065),float3(-.853,.329,-2.1065),70,h);
+    narniaBox(ro,rd,float3(-.859,.305,-2.107),float3(.859,.353,-2.027),47,h);
+    narniaQuad(ro,rd,float3(-.832,.305,-2.096),float3(.832,.305,-2.096),
+        float3(.795,.203,-1.97),float3(-.795,.203,-1.97),47,h);
+    narniaBox(ro,rd,float3(-.31,.372,-2.097),float3(.31,.519,-2.061),47,h);
+    for(uint slat=0;slat<7;++slat) {
+        float y=.383+float(slat)*.019;
+        narniaBox(ro,rd,float3(-.30,y,-2.101),float3(.30,y+.006,-2.089),62,h);
+    }
+    narniaBox(ro,rd,float3(-.060,.422,-2.112),float3(.060,.472,-2.108),72,h);
+    for(uint si=0;si<2;++si) {
+        float side=si==0?-1.0:1.0;
+        narniaBox(ro,rd,float3(side*.565-.242,.365,-2.095),float3(side*.565+.242,.536,-2.065),47,h);
+        for(uint lamp=0;lamp<2;++lamp) {
+            float x=side*(.441+float(lamp)*.244);
+            narniaBox(ro,rd,float3(x-.111,.384,-2.103),float3(x+.111,.522,-2.085),66,h);
+            narniaBox(ro,rd,float3(x-.098,.395,-2.106),float3(x+.098,.511,-2.102),44,h);
+        }
+        narniaBox(ro,rd,float3(side*.866-.012,.410,-1.912),float3(side*.866+.012,.448,-1.75),60,h);
+    }
+    narniaBox(ro,rd,float3(-.854,.347,1.978),float3(.854,.635,2.1065),70,h);
+    narniaBox(ro,rd,float3(-.861,.291,2.035),float3(.861,.358,2.121),47,h);
+    for(uint si=0;si<2;++si) {
+        float side=si==0?-1.0:1.0;
+        for(uint lens=0;lens<4;++lens) {
+            float x=side*(.285+float(lens)*.143);
+            narniaBox(ro,rd,float3(x-.064,.439,2.107),float3(x+.064,.570,2.115),lens==3?60:64,h);
+        }
+    }
+    narniaBox(ro,rd,float3(-.184,.387,2.108),float3(.184,.579,2.119),47,h);
+    narniaBox(ro,rd,float3(-.156,.407,2.120),float3(.156,.559,2.122),65,h);
+    btfCarTube(ro,rd,float3(-.65,.216,1.93),float3(-.65,.216,2.18),.037,66,h);
+    btfCarTube(ro,rd,float3(.65,.216,1.93),float3(.65,.216,2.18),.037,66,h);
+}
+
+// Exposed separately so the glass material can trace the actual dark cabin.
+static void btfCarCabin(float3 ro,float3 rd,thread NarniaHit &h) {
+    // Also queried directly by the glass shader. All seats, controls and the
+    // steering wheel fit inside this cabin-local envelope.
+    if(!narniaBounds(ro,rd,float3(-.75,.37,-.84),float3(.75,1.12,.65),h.distance))return;
+    narniaBox(ro,rd,float3(-.73,.64,-.82),float3(.73,.75,-.57),63,h);
+    narniaBox(ro,rd,float3(-.11,.39,-.42),float3(.11,.66,.60),63,h);
+    for(uint seat=0;seat<2;++seat) {
+        float x=seat==0?-.38:.38;
+        narniaOrb(ro,rd,float3(x,.83,.47),float3(.24,.25,.15),63,h);
+        narniaOrb(ro,rd,float3(x,1.0,.48),float3(.13,.10,.11),63,h);
+        narniaOrb(ro,rd,float3(x,.47,.16),float3(.24,.08,.29),63,h);
+    }
+    // A tilted steering-wheel rim, two spokes, column and central console.
+    float3 steering=float3(-.39,.827,-.49),vertical=float3(0,.86,.51);
+    for(uint i=0;i<12;++i) {
+        float a=float(i)*.523598776,b=float(i+1)*.523598776;
+        float3 va=steering+(float3(1,0,0)*cos(a)+vertical*sin(a))*.113;
+        float3 vb=steering+(float3(1,0,0)*cos(b)+vertical*sin(b))*.113;
+        btfCarTube(ro,rd,va,vb,.009,63,h);
+    }
+    btfCarTube(ro,rd,steering-float3(.095,0,0),steering+float3(.095,0,0),.010,63,h);
+    btfCarTube(ro,rd,steering,steering+float3(0,-.19,-.12),.019,63,h);
+    narniaBox(ro,rd,float3(-.07,.753,-.68),float3(.27,.835,-.575),63,h);
+    btfCarTube(ro,rd,float3(.01,.66,-.12),float3(.01,.76,-.15),.008,61,h);
+    narniaOrb(ro,rd,float3(.01,.765,-.15),float3(.019),63,h);
+}
+
+static void btfDeLoreanCabin(float3 ro,float3 rd,thread NarniaHit &h) {
+    btfCarCabin(ro,rd,h);
+    for(uint strip=0;strip<4;++strip) {
+        float a=float(strip)/4.0,b=float(strip+1)/4.0;
+        float bulge0=.010*sin(a*3.14159265),bulge1=.010*sin(b*3.14159265);
+        narniaQuad(ro,rd,float3(mix(-.788,.788,a),.712,-.914-bulge0),float3(mix(-.788,.788,b),.712,-.914-bulge1),
+            float3(mix(-.679,.679,b),1.105,-.229-bulge1),float3(mix(-.679,.679,a),1.105,-.229-bulge0),41,h);
+    }
+    btfCarOutline(ro,rd,float3(-.793,.712,-.919),float3(.793,.712,-.919),
+        float3(.682,1.107,-.232),float3(-.682,1.107,-.232),.014,62,h);
+    const float roofX[5]={-.695,-.50,0,.50,.695},roofY[5]={1.107,1.133,1.140,1.133,1.107};
+    for(uint strip=0;strip<4;++strip)
+        narniaQuad(ro,rd,float3(roofX[strip],roofY[strip],-.220),float3(roofX[strip+1],roofY[strip+1],-.220),
+            float3(roofX[strip+1],roofY[strip+1],.704),float3(roofX[strip],roofY[strip],.704),43,h);
+    btfCarTube(ro,rd,float3(-.16,1.143,-.20),float3(-.16,1.143,.70),.004,62,h);
+    btfCarTube(ro,rd,float3(.16,1.143,-.20),float3(.16,1.143,.70),.004,62,h);
+    for(uint si=0;si<2;++si) {
+        float side=si==0?-1.0:1.0;
+        float3 a=float3(side*.830,.739,-.741),b=float3(side*.687,1.089,-.194);
+        float3 c=float3(side*.687,1.089,.669),d=float3(side*.830,.739,.895);
+        narniaQuad(ro,rd,a,b,c,d,41,h);btfCarOutline(ro,rd,a,b,c,d,.014,62,h);
+        narniaQuad(ro,rd,a,b,b+float3(side*.028,.014,-.033),a+float3(side*.032,-.018,-.063),43,h);
+        narniaQuad(ro,rd,d,c,c+float3(side*.031,.015,.051),d+float3(side*.047,-.025,.11),43,h);
+        narniaQuad(ro,rd,a,d,float3(side*.881,.715,.91),float3(side*.881,.697,-.74),43,h);
+        // The small drop/toll pane is framed inside the large fixed side glass.
+        btfCarOutline(ro,rd,float3(side*.825,.752,-.398),float3(side*.767,.894,-.184),
+            float3(side*.767,.894,.480),float3(side*.825,.752,.608),.010,62,h);
+        btfCarTube(ro,rd,float3(side*.838,.748,-.555),float3(side*.984,.795,-.548),.018,47,h);
+        narniaOrb(ro,rd,float3(side*1.009,.806,-.548),float3(.091,.055,.135),47,h);
+        narniaQuad(ro,rd,float3(side*.959,.774,-.435),float3(side*1.060,.774,-.435),
+            float3(side*1.060,.839,-.447),float3(side*.959,.839,-.447),66,h);
+    }
+    narniaQuad(ro,rd,float3(-.69,1.105,.715),float3(.69,1.105,.715),
+        float3(.79,.755,1.332),float3(-.79,.755,1.332),41,h);
+    for(uint slat=0;slat<7;++slat) {
+        float f=float(slat)/7.0,y=mix(1.105,.755,f),z=mix(.715,1.332,f),w=mix(.69,.79,f);
+        narniaBox(ro,rd,float3(-w,y-.010,z-.025),float3(w,y+.012,z+.025),47,h);
+    }
+    btfCarTube(ro,rd,float3(-.08,.727,-.887),float3(-.59,.756,-.828),.006,62,h);
+    btfCarTube(ro,rd,float3(.42,.727,-.887),float3(.02,.759,-.825),.006,62,h);
+    btfCarTube(ro,rd,float3(-.59,.756,-.828),float3(-.24,.785,-.777),.009,62,h);
+    btfCarTube(ro,rd,float3(.02,.759,-.825),float3(.35,.787,-.779),.009,62,h);
+}
+
+static void btfDeLoreanEquipment(float3 ro,float3 rd,thread NarniaHit &h) {
+    // The tall, narrow hook must not make empty sky rays run every band,
+    // hose, clamp and rear-deck primitive. It is tested separately below.
+    if(narniaBounds(ro,rd,float3(-1.02,.12,-2.20),float3(1.02,1.41,2.24),h.distance)) {
+    for(uint si=0;si<2;++si) {
+        float side=si==0?-1.0:1.0,cx=side*.515;
+        // Eight black cells in each open, flared sheet-metal rear shroud.
+        if(narniaBounds(ro,rd,float3(cx-.285,.70,1.50),float3(cx+.285,1.39,2.23),h.distance)) {
+        float3 a=float3(cx-.205,.732,2.203),b=float3(cx+.205,.732,2.203);
+        float3 c=float3(cx+.265,1.368,2.075),d=float3(cx-.265,1.368,2.075);
+        float3 fa=float3(cx-.160,.790,1.522),fb=float3(cx+.160,.790,1.522);
+        float3 fc=float3(cx+.162,1.035,1.594),fd=float3(cx-.162,1.035,1.594);
+        narniaQuad(ro,rd,a,b,c,d,67,h);
+        narniaQuad(ro,rd,a,d,fd,fa,73,h);narniaQuad(ro,rd,b,fb,fc,c,73,h);
+        narniaQuad(ro,rd,d,c,fc,fd,73,h);narniaQuad(ro,rd,a,fa,fb,b,73,h);
+        btfCarOutline(ro,rd,a,b,c,d,.012,73,h);
+        btfCarTube(ro,rd,(a+b)*.5,(c+d)*.5,.009,73,h);
+        for(uint shelf=1;shelf<4;++shelf) {
+            float f=float(shelf)/4.0;btfCarTube(ro,rd,mix(a,d,f),mix(b,c,f),.010,73,h);
+        }
+        }
+        // Wide perforated flux ribbons have rolled edges, thickness and clamps.
+        if(narniaBounds(ro,rd,float3(side<0?-1.01:.70,.15,.63),
+                         float3(side<0?-.70:1.01,1.20,2.19),h.distance)) {
+        const float2 path[6]={float2(1.12,.70),float2(.88,.95),float2(.85,1.35),float2(.82,1.67),float2(.65,1.88),float2(.218,2.12)};
+        for(uint k=0;k<5;++k) {
+            float2 pa=path[k],pb=path[k+1],v=normalize(pb-pa),edge=float2(-v.y,v.x)*.050;
+            float3 va=float3(side*(k==0?.722:.965),pa),vb=float3(side*.965,pb);
+            narniaQuad(ro,rd,va+float3(0,edge),vb+float3(0,edge),vb-float3(0,edge),va-float3(0,edge),48,h);
+            btfCarTube(ro,rd,va+float3(0,edge),vb+float3(0,edge),.009,66,h);
+            btfCarTube(ro,rd,va-float3(0,edge),vb-float3(0,edge),.009,66,h);
+            float3 m=(va+vb)*.5+float3(side*.007,0,0);
+            btfCarTube(ro,rd,m+float3(0,edge)*1.15,m-float3(0,edge)*1.15,.018,47,h);
+        }
+        }
+        if(narniaBounds(ro,rd,float3(side<0?-1.00:.92,.12,-2.02),
+                         float3(side<0?-.92:1.00,1.14,1.01),h.distance)) {
+        const float2 cable[9]={float2(.50,-1.98),float2(.69,-1.55),float2(.748,-1.20),float2(.66,-.91),
+            float2(.19,-.63),float2(.15,.35),float2(.20,.77),float2(.78,.97),float2(1.10,.84)};
+        for(uint k=0;k<8;++k) {
+            float3 a=float3(side*.958,cable[k]),b=float3(side*.958,cable[k+1]);
+            btfCarTube(ro,rd,a,b,.018,71,h);
+            btfCarTube(ro,rd,a+float3(side*.008,.010,0),b+float3(side*.008,.010,0),.004,69,h);
+            if((k&1u)==0) {float3 m=(a+b)*.5;btfCarTube(ro,rd,m-float3(0,.022,0),m+float3(0,.022,0),.022,61,h);}
+        }
+        }
+        if(narniaBounds(ro,rd,float3(side<0?-.55:.15,.78,.97),
+                         float3(side<0?-.15:.55,1.14,1.80),h.distance)) {
+        btfCarTube(ro,rd,float3(side*.19,1.065,1.06),float3(side*.30,1.057,1.58),.030,66,h);
+        btfCarTube(ro,rd,float3(side*.30,1.057,1.58),float3(side*.50,1.090,1.75),.030,66,h);
+        for(uint can=0;can<3;++can) {
+            float z=1.03+float(can)*.145;
+            narniaCylinder(ro,rd,float3(side*.47,.805,z),float3(side*.47,1.015,z),.047,.047,68,h);
+            narniaCylinder(ro,rd,float3(side*.47,1.015,z),float3(side*.47,1.040,z),.038,.038,66,h);
+            btfCarTube(ro,rd,float3(side*.47,1.040,z),float3(side*.43,1.075,z+.02),.006,69,h);
+        }
+        }
+        if(narniaBounds(ro,rd,float3(side<0?-.89:.43,.29,-2.20),
+                         float3(side<0?-.43:.89,.47,-2.12),h.distance)) {
+        narniaBox(ro,rd,float3(side*.64-.19,.326,-2.172),float3(side*.64+.19,.426,-2.149),48,h);
+        narniaBox(ro,rd,float3(side*.840-.028,.309,-2.178),float3(side*.840+.028,.446,-2.138),66,h);
+        for(uint bolt=0;bolt<2;++bolt) {
+            float y=.339+float(bolt)*.080;
+            narniaCylinder(ro,rd,float3(side*.84,y,-2.179),float3(side*.84,y,-2.185),.008,.008,61,h);
+        }
+        }
+    }
+    if(narniaBounds(ro,rd,float3(-.32,.76,.86),float3(.32,1.12,1.90),h.distance)) {
+    narniaBox(ro,rd,float3(-.24,.779,1.12),float3(.24,.855,1.65),67,h);
+    narniaCylinder(ro,rd,float3(0,.858,1.30),float3(0,1.065,1.30),.172,.151,66,h);
+    narniaCylinder(ro,rd,float3(0,1.065,1.30),float3(0,1.094,1.30),.115,.115,47,h);
+    narniaBox(ro,rd,float3(-.21,.81,1.61),float3(.21,1.01,1.88),70,h);
+    narniaBox(ro,rd,float3(-.28,.84,.88),float3(.28,1.03,1.02),70,h);
+    btfCarTube(ro,rd,float3(-.28,1.04,.92),float3(.28,1.04,.92),.030,66,h);
+    }
+    if(narniaBounds(ro,rd,float3(-.13,1.13,.67),float3(.13,1.33,.99),h.distance)) {
+    narniaBox(ro,rd,float3(-.11,1.147,.69),float3(.11,1.215,.86),70,h);
+    narniaCylinder(ro,rd,float3(0,1.24,.76),float3(0,1.24,.97),.070,.070,70,h);
+    }
+    }
+    // The pickup hook is specific to the 1955 lightning-cable departure.
+    if(narniaBounds(ro,rd,float3(-.01,.98,1.40),float3(.17,2.67,2.24),h.distance)) {
+    narniaCylinder(ro,rd,float3(.08,1.00,1.49),float3(.08,1.10,1.49),.072,.048,66,h);
+    btfCarTube(ro,rd,float3(.08,1.10,1.49),float3(.08,2.54,2.22),.012,66,h);
+    btfCarTube(ro,rd,float3(.08,2.54,2.22),float3(.08,2.65,2.11),.012,66,h);
+    btfCarTube(ro,rd,float3(.08,2.65,2.11),float3(.08,2.64,2.055),.012,66,h);
+    }
+}
+
+__attribute__((noinline)) static void btfCar(float3 worldRo,float3 worldRd,float x,thread NarniaHit &worldHit) {
+    float3 ro=btfCarLocalPoint(worldRo,x),rd=btfCarLocalDirection(worldRd);
+    if(!narniaBounds(ro,rd,float3(-1.11,0,-2.20),float3(1.11,2.69,2.43),worldHit.distance))return;
+    NarniaHit h={worldHit.distance,float3(0),float3(0),0};
+    if(narniaBounds(ro,rd,float3(-.96,.16,-2.13),float3(.96,.79,2.23),h.distance))
+        btfDeLoreanBody(ro,rd,h);
+    if(narniaBounds(ro,rd,float3(-1.11,.37,-.95),float3(1.11,1.16,1.35),h.distance))
+        btfDeLoreanCabin(ro,rd,h);
+    if(narniaBounds(ro,rd,float3(-.96,-.02,-1.52),float3(.96,.70,1.56),h.distance))
+        for(uint side=0;side<2;++side)for(uint axle=0;axle<2;++axle)btfDeLoreanWheel(ro,rd,side==0?-1.0:1.0,axle,h);
+    btfDeLoreanEquipment(ro,rd,h);
+    if(h.distance<worldHit.distance)worldHit={h.distance,worldRo+worldRd*h.distance,btfCarWorldDirection(h.normal),h.material};
+}
+#endif

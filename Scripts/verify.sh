@@ -53,6 +53,13 @@ xcrun swiftc -swift-version 5 -O -parse-as-library \
     -framework AppKit -framework ScreenSaver -framework Metal -framework MetalKit -framework QuartzCore -framework CoreLocation -framework EventKit \
     -o "$BUILD_DIR/VerifyPhases"
 "$BUILD_DIR/VerifyPhases" "$@"
+echo "Checking the DeLorean and courthouse against model proportions…"
+xcrun swiftc -swift-version 5 -O -parse-as-library \
+    "$PROJECT_DIR"/Sources/Shared/*.swift "$PROJECT_DIR/Sources/Tools/VerifyBTTF.swift" \
+    -framework AppKit -framework ScreenSaver -framework Metal -framework MetalKit -framework QuartzCore \
+    -framework CoreLocation -framework EventKit -o "$BUILD_DIR/VerifyBTTF"
+"$BUILD_DIR/VerifyBTTF" --library "$BUILD_DIR/PhaseVerification.metallib" \
+    --output "$BUILD_DIR/verification/bttf-model" --size 1200
 echo "Checking the ship markings and orthographic model views…"
 xcrun swiftc -swift-version 5 -O -parse-as-library \
     -sdk "$(xcrun --sdk macosx --show-sdk-path)" \

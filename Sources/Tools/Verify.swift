@@ -40,6 +40,26 @@ enum VerifyNight {
             treeCoverage.append(["cell": tile, "transparentSamples": empty, "treeSamples": solid])
         }
         precondition(graphics.narniaTreesTexture.mipmapLevelCount > 1, "Narnia woodland mip chain is missing")
+        guard let materialURL = graphics.hillValleyMaterialsSourceURL,
+              let materialBitmap = NSBitmapImageRep(data: try Data(contentsOf: materialURL)) else {
+            fatalError("Hill Valley requires its photographic material atlas")
+        }
+        precondition(graphics.hillValleyMaterialsTexture.mipmapLevelCount > 1,
+                     "Hill Valley materials need a complete filtered mip chain")
+        var materialMeans: [[Double]] = []
+        for tile in 0..<4 {
+            var mean = [Double](repeating: 0, count: 3)
+            for y in 0..<8 { for x in 0..<8 {
+                let px = (tile % 2) * materialBitmap.pixelsWide / 2 + (x * 2 + 1) * materialBitmap.pixelsWide / 32
+                let py = (tile / 2) * materialBitmap.pixelsHigh / 2 + (y * 2 + 1) * materialBitmap.pixelsHigh / 32
+                let color = materialBitmap.colorAt(x: px, y: py)!.usingColorSpace(.sRGB)!
+                mean[0] += Double(color.redComponent) / 64; mean[1] += Double(color.greenComponent) / 64; mean[2] += Double(color.blueComponent) / 64
+            } }
+            materialMeans.append(mean)
+        }
+        precondition(materialMeans[0][0] > materialMeans[0][2] * 1.5 && materialMeans[1][0] > 0.6
+                     && abs(materialMeans[2][0] - materialMeans[2][2]) < 0.08 && materialMeans[3][0] < 0.4,
+                     "Hill Valley atlas quadrants must remain brick, limestone, steel and asphalt")
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb,
                                                                  width: width, height: height,
                                                                  mipmapped: false)
@@ -233,6 +253,10 @@ enum VerifyNight {
             print("\(names[scene]): \(width)×\(height), median GPU \(String(format: "%.2f", median)) ms, animated \(String(format: "%.1f", Double(changedPixels) * 100 / Double(width * height)))%")
         }
         let report: [String: Any] = ["device": graphics.device.name, "scenes": results,
+                                     "hillValleyMaterials": ["width": graphics.hillValleyMaterialsTexture.width,
+                                                             "height": graphics.hillValleyMaterialsTexture.height,
+                                                             "mipLevels": graphics.hillValleyMaterialsTexture.mipmapLevelCount,
+                                                             "quadrantMeansSRGB": materialMeans],
                                      "narniaTrees": ["width": graphics.narniaTreesTexture.width,
                                                      "height": graphics.narniaTreesTexture.height,
                                                      "mipLevels": graphics.narniaTreesTexture.mipmapLevelCount,

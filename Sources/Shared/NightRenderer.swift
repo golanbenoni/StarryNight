@@ -31,8 +31,8 @@ struct NightUniforms {
 }
 
 enum NightMetalError: LocalizedError {
-    case unavailable, missingLibrary, missingFunctions, missingRegistry, missingPonySign, missingPonyMaterials, missingNarniaTrees
-    case invalidRegistry(String), invalidPonySign(String), invalidPonyMaterials(String), invalidNarniaTrees(String)
+    case unavailable, missingLibrary, missingFunctions, missingRegistry, missingPonySign, missingPonyMaterials, missingNarniaTrees, missingHillValleyMaterials
+    case invalidRegistry(String), invalidPonySign(String), invalidPonyMaterials(String), invalidNarniaTrees(String), invalidHillValleyMaterials(String)
     var errorDescription: String? {
         switch self {
         case .unavailable: return "This Mac could not start Metal graphics."
@@ -46,6 +46,8 @@ enum NightMetalError: LocalizedError {
         case .invalidPonyMaterials(let detail): return "Starry Night could not load the Prancing Pony materials. \(detail)"
         case .missingNarniaTrees: return "The Narnia woodland textures are missing (NarniaTrees.png). Reinstall the complete app or screensaver."
         case .invalidNarniaTrees(let detail): return "Starry Night could not load the Narnia woodland textures. \(detail)"
+        case .missingHillValleyMaterials: return "The Hill Valley materials are missing (HillValleyMaterials.png). Reinstall the complete app or screensaver."
+        case .invalidHillValleyMaterials(let detail): return "Starry Night could not load the Hill Valley materials. \(detail)"
         }
     }
 }
@@ -65,10 +67,13 @@ final class NightGraphics {
     let ponyMaterialsSourceURL: URL?
     let narniaTreesTexture: MTLTexture
     let narniaTreesSourceURL: URL?
+    let hillValleyMaterialsTexture: MTLTexture
+    let hillValleyMaterialsSourceURL: URL?
 
     init(bundle: Bundle = Bundle(for: NightMetalView.self), libraryURL: URL? = nil,
          fragmentName: String = "nightFragment", registryURL: URL? = nil,
-         ponySignURL: URL? = nil, ponyMaterialsURL: URL? = nil, narniaTreesURL: URL? = nil) throws {
+         ponySignURL: URL? = nil, ponyMaterialsURL: URL? = nil, narniaTreesURL: URL? = nil,
+         hillValleyMaterialsURL: URL? = nil) throws {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else { throw NightMetalError.unavailable }
         self.device = device
@@ -86,8 +91,16 @@ final class NightGraphics {
             throw NightMetalError.missingFunctions
         }
         let supportsSceneSpecialization = unconfiguredFragment.functionConstantsDictionary["specializedScene"] != nil
+        let genericConstants = MTLFunctionConstantValues()
+        if fragmentName == "nightFragment", unconfiguredFragment.functionConstantsDictionary["omitComplexScenes"] != nil {
+            // These worlds always use their own specialized pipeline below.
+            // Prune them from the landscape pipeline to keep its startup and
+            // register requirements independent of detailed vehicle geometry.
+            var omit = true
+            genericConstants.setConstantValue(&omit, type: .bool, index: 1)
+        }
         let fragment = try supportsSceneSpecialization
-            ? library.makeFunction(name: fragmentName, constantValues: MTLFunctionConstantValues())
+            ? library.makeFunction(name: fragmentName, constantValues: genericConstants)
             : unconfiguredFragment
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.label = "Starry Night • full resolution scenery"
@@ -134,6 +147,14 @@ final class NightGraphics {
         if narniaTreesSourceURL != nil && (narniaTreesTexture.width < 1024 || narniaTreesTexture.height < 1024
             || narniaTreesTexture.width % 2 != 0 || narniaTreesTexture.height % 2 != 0) {
             throw NightMetalError.invalidNarniaTrees("NarniaTrees.png must contain an evenly divided 2 × 2 atlas of at least 1024 × 1024 pixels.")
+        }
+        hillValleyMaterialsSourceURL = Self.resourceURL(named: "HillValleyMaterials", explicit: hillValleyMaterialsURL, libraryURL: libraryURL, bundle: bundle)
+        hillValleyMaterialsTexture = try Self.loadTexture(device: device, url: hillValleyMaterialsSourceURL, label: "Hill Valley brick, limestone, steel and asphalt",
+                                                        diagnostic: fragmentName != "nightFragment", missing: .missingHillValleyMaterials,
+                                                        invalid: NightMetalError.invalidHillValleyMaterials, sRGB: true)
+        if hillValleyMaterialsSourceURL != nil && (hillValleyMaterialsTexture.width < 1024 || hillValleyMaterialsTexture.height < 1024
+            || hillValleyMaterialsTexture.width % 2 != 0 || hillValleyMaterialsTexture.height % 2 != 0) {
+            throw NightMetalError.invalidHillValleyMaterials("HillValleyMaterials.png must be an evenly divided 2 × 2 atlas of at least 1024 × 1024 pixels.")
         }
         let samplerDescriptor = MTLSamplerDescriptor()
         samplerDescriptor.label = "Starry Night • filtered scenery atlases"
@@ -200,6 +221,7 @@ final class NightGraphics {
         encoder.setFragmentTexture(ponySignTexture, index: 1)
         encoder.setFragmentTexture(ponyMaterialsTexture, index: 2)
         encoder.setFragmentTexture(narniaTreesTexture, index: 3)
+        encoder.setFragmentTexture(hillValleyMaterialsTexture, index: 4)
         encoder.setFragmentSamplerState(registrySampler, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()

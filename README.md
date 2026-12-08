@@ -2,7 +2,7 @@
 
 A native Mac screensaver with nine animated scenes: Alpine Lake, Desert Dunes, Moonlit Coast, Legacy Starry Night, Starlight City, Starship · TNG, The Prancing Pony, Narnia · Lantern Waste, and Back to the Future · Hill Valley. The companion app provides a large live preview and settings.
 
-**[Download Starry Night 1.11.0 for Mac](https://github.com/golanbenoni/StarryNight/releases/download/v1.11.0/StarryNight-1.11.0.zip)** · **[Website and scene gallery](https://www.benonionline.com/apps/starry-night/)** · [All releases](https://github.com/golanbenoni/StarryNight/releases)
+**[Download Starry Night 1.12.0 for Mac](https://github.com/golanbenoni/StarryNight/releases/download/v1.12.0/StarryNight-1.12.0.zip)** · **[Website and scene gallery](https://www.benonionline.com/apps/starry-night/)** · [All releases](https://github.com/golanbenoni/StarryNight/releases)
 
 ![The Prancing Pony scene, rendered by Starry Night](docs/images/prancing-pony.jpg)
 
@@ -152,16 +152,24 @@ The exact lamp dimensions, individual trees, glass construction, lighting values
 
 Version 1.11 adds a stormy night in 1955 Hill Valley, with the courthouse clock, neighboring storefronts, wet streets, and the DeLorean time machine. Rain, reflections, a moving viewpoint, and a repeating lightning-powered departure animate the scene. The car accelerates, disappears in an electrical flash, and leaves two fading fire trails. **Rain** changes rainfall density; **Motion** changes the animation pace. The scene renders at native resolution and participates in Display Care, scene rotation, dimming, and the timed fade to black.
 
+Version 1.12 rebuilds the DeLorean and courthouse against closer production references. The car has a lower, softer-edged wedge body, separate front and rear wheel sizes, inset side glass with the smaller opening window, a gray headlight surround, black trim, and more detailed rear vents and reactor equipment. The courthouse uses four fluted columns with Corinthian capitals and broad bases, layered cornices, brick walls, recessed wing windows, and the clock within its triangular pediment. Separate steel, glass, painted fascia, stone, brick, and road materials respond differently to the scene lighting.
+
 ![Back to the Future: Hill Valley, captured from the animated Metal scene](docs/images/back-to-the-future.jpg)
+
+![Close view of the rebuilt DeLorean with framed glass, interior, wheel arches, turbine wheels, and rear equipment](docs/images/delorean-detail.jpg)
 
 The design draws on primary production references:
 
 - The [original 1985 production notes](https://www.backtothefuture.com/movies/production-notes-1985) describe Lawrence G. Paull's grassy town square, small shops, turquoise malt shop, and period atmosphere. They also document the DeLorean's deliberately homemade equipment, nuclear reactor, vents, and side coils.
 - [ILM's retrospective with cinematographer Dean Cundey](https://www.ilm.com/back-to-the-future-dean-cundey-interview-ilm-vfx/) identifies the clock-tower strike as 10:04 p.m. on November 12, 1955, and describes the brief, distinctive lightning shape. Its original film image informs the brick pediment, pale trim, Roman clock face, and column capitals.
 - The [Petersen Automotive Museum's original DeLorean time machine](https://www.petersen.org/vehicle-spotlights/1981-delorean-back-to-the-future) provides the stainless steel body, low angular profile, four rectangular headlights, exterior wiring, and rear machinery reference. The scene follows the road-going original film configuration rather than adding the sequels' flying wheels or Mr. Fusion.
+- The [original DMC owner's handbook, page 40](https://europartsinc.com/dmc/DMC-12_Owners_Manual.pdf#page=40) provides the stock car's 4,213 mm length, 1,856 mm width, 1,140 mm closed-door height, and 2,410 mm wheelbase as proportion guides. These are stock-car dimensions, not measured bounds of the modified film prop. The [Hagerty Drivers Foundation's original hero-car record and photographs](https://www.driversfoundation.org/registry/1981-de-lorean-dmc-12) distinguish its 14-inch front and 15-inch rear wheels, larger rear tires, gray interior, flux bands, and detailed rear equipment. That car was restored in 2012–13; the 1955 finale's tall conductor hook is checked against the original film rather than inferred from the museum configuration.
+- [DMC's own wheel guide](https://support.delorean.com/kb/a82/delorean-wheels-the-many-differences.aspx) documents the cast-alloy wheel sizes and finishes. Its [fascia finish notes](https://support.delorean.com/kb/a80/paint-codes-for-fascias-updated.aspx) distinguish painted gray fascias and black urethane from the brushed stainless panels.
+- [Andrew's firsthand 1985 set photographs](https://www.thestudiotour.com/movies/backtothefuture/onsetphotos.php), including [the 1955 courthouse frontage](https://www.thestudiotour.com/movies/backtothefuture/1955_1.jpg), guide the four-column portico, wing openings, entry surround, broad stairs, and facade proportions. They are used alongside the original night sequence, rather than treating the backlot's later facade dressings as the film's architecture.
+- The [1985 *Official Collector's Edition* magazine, pages 30 and 36–37](https://www.knowitalljoe.com/wp-content/uploads/2014/09/Back-to-the-Future-Official-Collectors-Edition-Magazine.pdf#page=30) reproduces the lightning-night facade, practical fire-track effects, and Ron Cobb's earlier car drawings. The drawings are preproduction concepts; photographs of the finished prop take precedence where the designs differ.
 - [Universal Pictures' official first time-travel excerpt](https://www.youtube.com/watch?v=FWG3Dfss3Jc) documents the 88 mph departure and flaming tire tracks.
 
-The courthouse, car, street layout, lighting, and animated effects are independently constructed in code. Exact dimensions, shop placement, camera route, and the repeating sequence are artistic approximations rather than a survey or a shot-for-shot recreation. Masonry uses the project's existing original material atlas. No film stills, production photographs, logos, footage, or soundtrack recordings are bundled with this scene.
+The courthouse, car, street layout, lighting, and animated effects are independently constructed in code. Exact dimensions, shop placement, camera route, and the repeating sequence are artistic approximations rather than a survey or a shot-for-shot recreation. An original [Hill Valley material atlas](Resources/HillValleyMaterials.png), created with the built-in image generator, adds fine brick, limestone, brushed steel, and asphalt surface grain to the three-dimensional geometry. It is not a scene backdrop; its [exact prompt and provenance](Resources/HillValleyMaterials-prompt.txt) are included. Geometry and material shading supply the shapes, joints, reflections, and changing lighting. No film stills, production photographs, copied prop textures, footage, or soundtrack recordings are bundled with this scene.
 
 ## Build
 
@@ -181,7 +189,7 @@ To create a ZIP containing the universal app, screensaver, and this guide:
 ./Scripts/package.sh
 ```
 
-The archive is written to `dist/StarryNight-1.11.0.zip`.
+The archive is written to `dist/StarryNight-1.12.0.zip`.
 
 ## Verify rendering
 
@@ -194,6 +202,8 @@ This renders all nine scenes offscreen at 3024 × 1986, checks that visible pixe
 Additional phase checks cover the city’s dawn/day/dusk/night views, isolated household and office ON/OFF states, the starship’s charge, stretch, departure, warp, and return, and Hill Valley's lightning, fire trails, flash recovery, and loop continuity. They write PNGs and a JSON report under `build/verification/phases`. Add `--movies` to export a city time-lapse and a real-time warp-sequence preview when ffmpeg is installed; these movies are verification outputs and are not used by the screensaver.
 
 Model inspection also produces parallel top, bottom, side, and front views at the same world scale, normal and lights-out renders, component masks, and a front-quarter view under `build/verification/model`. These check silhouette bounds, consistent proportions between views, the actual bundled registry texture, its generated smaller versions, and nonempty rendering; lettering placement and appearance are reviewed visually. Separate inn checks cover the sign’s swing, rainfall, and rain visibility limited by scene depth. Matched images and an animated preview support visual review of the materials, lighting, and weather. The inspection entry points remain in the test library and are excluded from the app and screensaver.
+
+Hill Valley model inspection writes the DeLorean's front, rear, side, and overhead projections at a shared six-metre world scale, a front-quarter view, the courthouse frontage, and categorical material masks to `build/verification/bttf-model`. It calls the production geometry and material shader directly. Raster measurements check stock-body proportions against the DMC handbook, the wheelbase and differing tire sizes, visible arch clearance, four separate courthouse column shafts, and the clock's position above the entry. These checks detect geometry regressions; the captures still require visual review and do not establish an exact survey or a displayed frame rate.
 
 Bree camera checks sample the actual Metal path at 1,441 quarter-second positions across the full six-minute loop. They check building and ground clearance, steady camera speed and turns, a level horizon, the loop seam, changing viewpoints and the movement of fixed window/sign locations across the image. Keyframes every 15 scene seconds support visual review. Town checks cover the added houses' closed geometry and foundations, and sample the actual scene across the camera's lower horizon every five seconds to detect empty continuations. A frozen version 1.7 scene serves as a negative control for the previously open views. The independent `Sources/Tools/AuditBreeLayout.py` check also verifies street clearance, building intersections, roof visibility bounds and the camera envelope using the declared layout; its report is written to `build/verification/bree-layout-audit.json`. With `--movies`, the inn tool exports a 30-second preview at normal speed and a separately named 60-second overview of the complete path at 6× speed. The overview also accelerates weather; the app uses the selected Motion speed.
 

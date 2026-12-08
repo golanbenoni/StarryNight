@@ -90,6 +90,11 @@ cp "$NARNIA_TREES" "$STAGING_DIR/NarniaTrees.png"
 cp "$STAGING_DIR/NarniaTrees.png" "$SAVER/Contents/Resources/"
 cp "$STAGING_DIR/NarniaTrees.png" "$APP/Contents/Resources/"
 
+echo "Bundling the Hill Valley material atlas…"
+cp "$PROJECT_DIR/Resources/HillValleyMaterials.png" "$STAGING_DIR/HillValleyMaterials.png"
+cp "$STAGING_DIR/HillValleyMaterials.png" "$SAVER/Contents/Resources/"
+cp "$STAGING_DIR/HillValleyMaterials.png" "$APP/Contents/Resources/"
+
 SHARED=("$PROJECT_DIR"/Sources/Shared/*.swift)
 SAVER_SOURCES=("$PROJECT_DIR"/Sources/Saver/*.swift)
 APP_SOURCES=("$PROJECT_DIR"/Sources/App/*.swift)
@@ -131,5 +136,6 @@ cp "$STAGING_DIR/RegistryAtlas.png" "$BUILD_DIR/RegistryAtlas.png"
 cp "$STAGING_DIR/PrancingPonySign.png" "$BUILD_DIR/PrancingPonySign.png"
 cp "$STAGING_DIR/PonyMaterials.png" "$BUILD_DIR/PonyMaterials.png"
 cp "$STAGING_DIR/NarniaTrees.png" "$BUILD_DIR/NarniaTrees.png"
+cp "$STAGING_DIR/HillValleyMaterials.png" "$BUILD_DIR/HillValleyMaterials.png"
 echo "Built: $BUILD_DIR/Starry Night.app"
 echo "Built: $BUILD_DIR/Starry Night.saver"

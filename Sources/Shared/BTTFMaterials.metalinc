@@ -1,0 +1,255 @@
+// Original material detail with energy-conserving direct lighting. Atlas
+// samples are explicit-LOD because analytic hits occur in divergent branches.
+constant uint btfGlyphRows[63]={
+        30,17,17,17,17,17,30, 17,27,21,21,17,17,17, 14,17,16,16,16,17,14,
+        14,17,17,17,17,17,14, 17,17,17,17,17,17,14, 31,4,4,4,4,4,4,
+        14,17,17,31,17,17,17, 14,4,4,4,4,4,14, 31,16,16,30,16,16,31};
+constant uint btfDMCGlyphs[3]={0,1,2};
+constant uint btfPlateGlyphs[8]={3,4,5,6,5,7,1,8};
+static float btfLetter(uint glyph,float2 uv) {
+    int2 cell=int2(floor(float2(uv.x,1.0-uv.y)*float2(5,7)));
+    if(any(cell<0)||cell.x>=5||cell.y>=7)return 0;
+    return float((btfGlyphRows[glyph*7+uint(cell.y)]>>uint(4-cell.x))&1u);
+}
+static float btfCarLettering(float2 uv,bool plate) {
+    uint count=plate?8:3;
+    float x=uv.x*float(count);
+    if(x<0||x>=float(count))return 0;
+    uint index=uint(x),letter=plate?btfPlateGlyphs[index]:btfDMCGlyphs[index];
+    return btfLetter(letter,float2((fract(x)-.06)/.88,uv.y));
+}
+static float3 btfMaterialSample(texture2d<float> atlas, sampler smp, uint tile,
+                                 float2 uv, float footprint) {
+    float2 quadrant=float2(tile&1u,tile>>1u)*.5;
+    float lod=clamp(log2(max(1.0,footprint*float(atlas.get_width())*.465)),0.0,7.0);
+    return atlas.sample(smp,quadrant+.0175+fract(uv)*.465,level(lod)).rgb;
+}
+
+static float3 btfEnvironment(float3 r, float3 p, float t, float flash) {
+    float3 sky=btfSky(r,t,flash)*2.7;
+    float horizon=exp(-pow((r.y-.12)/.20,2.0));
+    // Broad, soft reflected street/frontage light, with dark gaps between shops.
+    float windows=.40+.60*pow(.5+.5*sin(atan2(r.x,r.z)*13.0),5.0);
+    float3 practical=float3(.20,.105,.043)*horizon*windows;
+    float overhead=pow(saturate(dot(r,normalize(float3(-.35,.8,-.45)))),32.0);
+    return max(float3(.008,.013,.020),sky+practical+float3(.24,.29,.36)*overhead);
+}
+
+static float btfVisibility(float3 p, float3 normal, float3 light, float limit, float s) {
+    NarniaHit blocker={limit,float3(0),float3(0),0};
+    float3 origin=p+normal*.012;
+    // The distant key uses architectural shadow volumes. Fine fluting, leaf
+    // edges, wheel fins and cables remain full geometry in camera/reflection
+    // rays, without re-tracing those subpixel details across the entire town.
+    narniaBox(origin,light,float3(-13.65,1.42,24.40),float3(13.65,8.48,32),52,blocker);
+    narniaBox(origin,light,float3(-7.68,8.35,19.58),float3(7.68,9.30,25.83),3,blocker);
+    for(uint column=0;column<4;++column) {
+        float x=-6.18+float(column)*4.12;
+        narniaBox(origin,light,float3(x-.72,1.27,20.32),float3(x+.72,2.24,21.78),3,blocker);
+        narniaCylinder(origin,light,float3(x,2.35,21.05),float3(x,7.55,21.05),.445,.365,2,blocker);
+        narniaCylinder(origin,light,float3(x,7.55,21.05),float3(x,8.35,21.05),.66,.74,3,blocker);
+    }
+    if(btfCarVisible(s)) {
+        float x=btfCarX(s);
+        narniaBox(origin,light,float3(x-2.05,.28,-1.35),float3(x+2.05,.65,.35),43,blocker);
+        narniaBox(origin,light,float3(x-.70,.70,-1.15),float3(x+.22,1.13,.15),43,blocker);
+    }
+    return blocker.material==0 ? 1.0 : .055;
+}
+
+static float3 btfDirect(float3 albedo, float metal, float roughness, float3 n,
+                         float3 v, float3 l, float3 radiance) {
+    float nl=saturate(dot(n,l)),nv=max(.025,dot(n,v));
+    if(nl<=0) return float3(0);
+    float3 h=normalize(v+l);
+    float nh=saturate(dot(n,h)),vh=saturate(dot(v,h));
+    float a=max(.025,roughness*roughness),a2=a*a;
+    float d=a2/(3.14159265*pow(max(.001,nh*nh*(a2-1.0)+1.0),2.0));
+    float k=pow(roughness+1.0,2.0)*.125;
+    float g=(nv/(nv*(1-k)+k))*(nl/(nl*(1-k)+k));
+    float3 f0=mix(float3(.04),albedo,metal);
+    float3 f=f0+(1.0-f0)*pow(1.0-vh,5.0);
+    return ((1.0-f)*(1.0-metal)*albedo/3.14159265+f*d*g/max(.025,4.0*nv*nl))*radiance*nl;
+}
+
+// Outlining these large helpers prevents the reflection path from duplicating
+// their live registers into one oversized fragment, retaining full detail.
+__attribute__((noinline)) static float3 btfSurface(NarniaHit h, float3 rd, float t, float s, float flash,
+                         texture2d<float> materials, sampler matSampler, float pixel) {
+    float3 p=h.point,n=h.normal,originalNormal=n,v=-rd;
+    uint m=h.material;
+    bool car=(m>=40&&m<=48)||(m>=60&&m<=79);
+    float3 lp=car?btfCarLocalPoint(p,btfCarX(s)):p;
+    float3 ln=car?btfCarLocalDirection(n):n;
+    float2 plane=abs(n.y)>.65?p.xz:abs(n.x)>.65?p.zy:p.xy;
+    float3 tu=abs(n.y)>.65?float3(1,0,0):abs(n.x)>.65?float3(0,0,1):float3(1,0,0);
+    float3 tv=abs(n.y)>.65?float3(0,0,1):float3(0,1,0);
+    float footprint=max(.0002,h.distance*pixel*1.7);
+    float3 stone=btfMaterialSample(materials,matSampler,1,plane*.65,footprint*.65);
+    float3 albedo=stone*.72,emitColor=float3(1,.52,.20);
+    float roughness=.71,metal=0,emission=0;
+    float ao=1.0;
+
+    if(m==52 || (m>=100&&m<116)) {
+        float2 size=float2(.265,.095);
+        float row=floor(plane.y/size.y);
+        float2 cell=float2(plane.x+fmod(row,2.0)*size.x*.5,plane.y)/size;
+        float2 f=fract(cell)*size,edge=min(f,size-f);
+        float jointDistance=min(edge.x,edge.y);
+        float aa=min(.012,footprint*.65);
+        float joint=1.0-smoothstep(.003-aa,.009+aa,jointDistance);
+        float variation=.83+.32*hash21(floor(cell));
+        float3 brick=btfMaterialSample(materials,matSampler,0,plane*1.15,footprint*1.15);
+        albedo=brick*variation*.92;
+        albedo=mix(albedo,float3(.115,.100,.079),joint*.8);
+        // Recessed mortar and rolled brick arrises change normals, not only ink.
+        float2 slope=(1.0-smoothstep(.004,.018,edge))*sign(f-size*.5);
+        n=normalize(n+tu*slope.x*.16+tv*slope.y*.16);
+        roughness=.77; ao*=1.0-joint*.27;
+    }
+    if(m==2 || m==3) {
+        albedo=stone*.80;
+        float patina=.94+.06*noise(plane*5.0);
+        albedo*=patina;
+        // Fine mineral relief without the former large, jagged block pattern.
+        float2 grain=float2(noise(plane*36.0),noise(plane*36.0+17.3))-.5;
+        n=normalize(n+(tu*grain.x+tv*grain.y)*.045);
+        if(m==2) {
+            float drum=1.0-smoothstep(.002,.012,abs(fract(p.y/1.25)-.5)*1.25);
+            albedo*=1.0-drum*.14;
+        }
+    }
+    if(m==7) { albedo=float3(.018,.024,.027)*(.8+.3*noise(plane*9)); roughness=.52; }
+    if(m==49) { albedo=float3(.014,.032,.017)*(.7+.6*noise(plane*17)); roughness=.91; }
+    if(m==4) {
+        albedo=float3(.025,.018,.011)*(.7+.4*noise(plane*float2(12,2)));
+        roughness=.38;
+    }
+    if(m==54) { albedo=float3(.011,.022,.029);roughness=.12; }
+    if(m==55) { albedo=float3(.13,.11,.061);metal=.72;roughness=.48; }
+    if(m==6) {
+        float2 q=(p.xy-float2(0,10.71))/1.04;q.x=-q.x;
+        float minuteAngle=4.0/60.0*6.2831853;
+        float hourAngle=(10.0+4.0/60.0)/12.0*6.2831853;
+        float minute=narniaSegment(q,float2(0),float2(sin(minuteAngle),cos(minuteAngle))*.80);
+        float hour=narniaSegment(q,float2(0),float2(sin(hourAngle),cos(hourAngle))*.58);
+        float ink=max(btfRomanFace(q),1.0-smoothstep(.018,.030,min(minute,hour)));
+        ink=max(ink,1.0-smoothstep(.025,.040,length(q)));
+        albedo=mix(float3(.73,.70,.58),float3(.008,.009,.008),ink);
+        emission=(1.0-ink)*.055;emitColor=float3(.92,.78,.49);roughness=.59;
+    }
+    if(m>=100&&m<116) {
+        float id=float(m-100);
+        // The 1955 storefronts mix painted masonry with exposed brick.
+        // Preserve a varied period streetscape around the red-brick court.
+        uint finish=(m-100u)%4u;
+        if(finish!=0u) {
+            float3 paint=finish==1u?float3(.13,.25,.21):finish==2u?float3(.49,.40,.28):float3(.31,.24,.17);
+            albedo=paint*(.80+.30*dot(stone,float3(.3333)));
+            n=originalNormal;ao=1.0;
+        }
+        bool front=(m<106&&n.z<-.8)||(m>=106&&abs(n.x)>.8);
+        float2 face=abs(n.x)>.7?p.zy:p.xy;
+        float2 cell=fract(face/float2(1.9,2.6));
+        if(m==101) albedo=mix(albedo,float3(.025,.13,.12),.86);
+        if(front&&p.y>3.95&&p.y<8.8&&cell.x>.22&&cell.x<.78&&cell.y>.22&&cell.y<.86) {
+            n=originalNormal;ao=1.0;
+            float frame=min(min(cell.x-.22,.78-cell.x),min(cell.y-.22,.86-cell.y));
+            albedo=frame>.035?float3(.008,.016,.021):stone*.45;
+            roughness=frame>.035?.13:.68;
+            float lit=step(.58,hash21(floor(face/float2(1.9,2.6))+id*11.7));
+            if(frame>.035) emission=lit*.17;
+        }
+        if(front&&p.y>.35&&p.y<2.88) {
+            n=originalNormal;ao=1.0;
+            float frame=1.0-smoothstep(.025,.055,abs(fract(face.x/1.7)-.5));
+            albedo=mix(float3(.009,.018,.021),stone*.52,frame);roughness=.12+frame*.5;
+            float interior=.55+.45*noise(float2(face.x*1.3,id*9.7));
+            emission=(1.0-frame)*(.035+.055*hash11(id))*interior;
+            emitColor=mix(float3(1,.53,.19),float3(.22,.55,.54),step(.8,hash11(id+2)));
+        }
+    }
+    if(m>=130&&m<146) {
+        float id=float(m-130);
+        albedo=mix(float3(.025,.065,.059),float3(.10,.023,.011),hash11(id+1.7));
+        float x=abs(n.x)>.6?p.z:p.x;
+        float line=1.0-smoothstep(.025,.055,abs(p.y-3.23));
+        albedo+=float3(.22,.16,.065)*line*step(.32,fract(x*2.7))*step(.15,fract(x*.45));
+        roughness=.52;
+    }
+    if(car) {
+        albedo=float3(.45,.47,.49);metal=.92;roughness=.29;
+        if(m==43 || m==61 || m==66) {
+            if(m==43)n=btfCarWorldDirection(btfCarSmoothSteelNormal(lp,ln));
+            float2 steelUV=abs(ln.y)>.65?lp.zx:float2(lp.z,lp.y);
+            float3 steel=btfMaterialSample(materials,matSampler,2,steelUV*.8,footprint*.8);
+            float brushing=dot(steel,float3(.3333));
+            albedo=float3(.56,.58,.59)*(.81+.55*brushing);
+            roughness=m==66?.16:m==61?.24:.32;
+            // Satin panels have long, restrained reflections, never chrome foil.
+            float hair=noise(steelUV*float2(8,170));
+            n=normalize(n+float3(0,1,0)*(hair-.5)*.013);
+        }
+        if(m==40) { albedo=float3(.45,.47,.46);metal=.90;roughness=.25; }
+        if(m==41) { albedo=float3(.010,.026,.032);metal=.06;roughness=.105; }
+        if(m==42||m==62) { albedo=float3(.008,.010,.011);metal=0;roughness=.78; }
+        if(m==47||m==67) { albedo=float3(.010,.014,.016);metal=.1;roughness=m==67?.64:.43; }
+        if(m==63) { albedo=float3(.018,.022,.023);metal=0;roughness=.88; }
+        if(m==44) { albedo=float3(.56,.53,.43);metal=0;roughness=.19;emitColor=float3(1,.90,.69);emission=1.0; }
+        if(m==45||m==64) { albedo=float3(.12,.003,.001);metal=.08;roughness=.21;emitColor=float3(1,.025,.005);emission=.27; }
+        if(m==60) { albedo=float3(.25,.068,.004);metal=.1;roughness=.22;emitColor=float3(1,.22,.012);emission=.12; }
+        if(m==65) {
+            float2 uv=(lp.xy-float2(0,.478))/float2(.285,.070)+.5;
+            float lettering=btfCarLettering(uv,true);
+            albedo=mix(float3(.007,.025,.070),float3(.78,.54,.08),lettering);metal=.12;roughness=.46;
+        }
+        if(m==68) { albedo=float3(.24,.012,.005);metal=.35;roughness=.34; }
+        if(m==69) { albedo=float3(.39,.17,.068);metal=.80;roughness=.34; }
+        if(m==70) { albedo=float3(.20,.22,.23);metal=.05;roughness=.42; }
+        if(m==71) { albedo=float3(.007,.010,.011);metal=0;roughness=.66; }
+        if(m==72) {
+            float2 uv=(float2(-lp.x,lp.y)-float2(0,.447))/float2(.112,.036)+.5;
+            albedo=mix(float3(.006),float3(.71,.73,.72),btfCarLettering(uv,false));metal=.55;roughness=.32;
+        }
+        if(m==73) { albedo=float3(.064,.067,.064);metal=.65;roughness=.51; }
+        if(m==48) { albedo=float3(.06,.08,.09);metal=.8;roughness=.32;emitColor=float3(.06,.29,1);emission=smoothstep(48,54.6,s)*.55; }
+        ao*=smoothstep(.14,.65,lp.y)*.45+.55;
+    }
+    if(m==32) { albedo=float3(.42,.29,.13);emission=1.4;emitColor=float3(1,.61,.27);roughness=.25; }
+
+    if(!car&&p.z>23.55&&abs(p.x)<7.65&&p.y<8.6) ao*=.42;
+    if(!car&&p.y<1.5) ao*=mix(.69,1.0,saturate(p.y/1.5));
+    float nv=saturate(dot(n,v));
+    float3 f0=mix(float3(.04),albedo,metal);
+    float3 fresnel=f0+(max(float3(1.0-roughness),f0)-f0)*pow(1.0-nv,5.0);
+    float3 env=btfEnvironment(reflect(rd,n),p,t,flash);
+    float3 col=albedo*(1.0-metal)*float3(.075,.092,.113)*ao;
+    col+=env*fresnel*mix(1.0,.42,roughness)*ao;
+    float3 key=normalize(float3(-.45,.75,-.40));
+    float visibility=dot(n,key)>0?btfVisibility(p,originalNormal,key,65,s):1;
+    col+=btfDirect(albedo,metal,roughness,n,v,key,float3(.75,.85,1.05)*visibility);
+    // Cold frontal fill reveals recesses while keeping the portico in shadow.
+    col+=btfDirect(albedo,metal,min(.8,roughness+.15),n,v,normalize(float3(.30,.15,-1)),float3(.10,.15,.20)*ao);
+    for(uint id=0;id<6;++id) {
+        float3 delta=btfLampPosition(id)-p;
+        float d2=dot(delta,delta),d=sqrt(max(.001,d2));
+        float3 l=delta/d;
+        float attenuation=22.0/(1.0+d2);
+        col+=btfDirect(albedo,metal,roughness,n,v,l,float3(1.0,.50,.19)*attenuation);
+    }
+    col+=albedo*flash*float3(.52,.66,.92)*(.25+.75*saturate(dot(n,key)));
+    col+=emitColor*emission;
+    if(m==41) {
+        NarniaHit interior={5.0,float3(0),float3(0),0};
+        float3 localRay=btfCarLocalDirection(rd);
+        btfCarCabin(lp+localRay*.008,localRay,interior);
+        if(interior.material!=0) {
+            float3 localKey=btfCarLocalDirection(key);
+            float lit=.20+.50*saturate(dot(interior.normal,localKey))+.15*saturate(interior.normal.y);
+            float3 leather=interior.material==61?float3(.24,.25,.26):float3(.11,.12,.125);
+            col+=leather*lit*float3(.73,.84,.88)*(1.0-fresnel)*.88;
+        }
+    }
+    float fog=1.0-exp(-max(0.0,h.distance-24.0)*.0045);
+    return mix(max(col,0.0),float3(.016,.027,.042),fog);
+}

@@ -485,12 +485,14 @@ static float3 legacyNight(float2 displayPixel, float t, constant NightUniforms &
 // A specialized pipeline lets Metal remove unrelated scene branches and their
 // register requirements. Unspecified constants retain the general renderer.
 constant uint specializedScene [[function_constant(0)]];
+constant bool omitComplexScenes [[function_constant(1)]];
 
 fragment float4 nightFragment(NightVertexOut in [[stage_in]], constant NightUniforms &u [[buffer(0)]],
                              texture2d<float> registryAtlas [[texture(0)]],
                              texture2d<float> ponySignAtlas [[texture(1)]],
                              texture2d<float> ponyMaterials [[texture(2)]],
-                             texture2d<float> narniaTrees [[texture(3)]], sampler registrySampler [[sampler(0)]]) {
+                             texture2d<float> narniaTrees [[texture(3)]],
+                             texture2d<float> hillValleyMaterials [[texture(4)]], sampler registrySampler [[sampler(0)]]) {
     float aspect = u.resolution.x / max(u.resolution.y, 1.0);
     uint careFlags = uint(max(0.0, u.reserved1));
     bool careEnabled = (careFlags & 1u) != 0u;
@@ -503,6 +505,7 @@ fragment float4 nightFragment(NightVertexOut in [[stage_in]], constant NightUnif
     if (careEnabled) p = careCoordinates(p, aspect, careTime);
     float t = u.time * clamp(u.speed, 0.05, 4.0);
     uint scene = is_function_constant_defined(specializedScene) ? specializedScene : u.scene;
+    bool complexScenes = is_function_constant_defined(omitComplexScenes) ? !omitComplexScenes : true;
     if (scene == 3) {
         // Preserve the original black field and crisp, unglowing palette.
         float2 pixel = in.position.xy;
@@ -515,9 +518,9 @@ fragment float4 nightFragment(NightVertexOut in [[stage_in]], constant NightUnif
     else if (scene == 2) col = coastScene(p, aspect, t, u);
     else if (scene == 4) col = modernCityScene(p, aspect, t, u);
     else if (scene == 5) col = starshipScene(p, aspect, t, u, registryAtlas, registrySampler);
-    else if (scene == 6) col = prancingPonyScene(p, aspect, t, u, ponySignAtlas, ponyMaterials, registrySampler);
-    else if (scene == 7) col = narniaScene(p, aspect, t, u, narniaTrees, registrySampler);
-    else if (scene == 8) col = backToTheFutureScene(p, aspect, t, u, ponyMaterials, registrySampler);
+    else if (complexScenes && scene == 6) col = prancingPonyScene(p, aspect, t, u, ponySignAtlas, ponyMaterials, registrySampler);
+    else if (complexScenes && scene == 7) col = narniaScene(p, aspect, t, u, narniaTrees, registrySampler);
+    else if (complexScenes && scene == 8) col = backToTheFutureScene(p, aspect, t, u, hillValleyMaterials, registrySampler);
     else col = alpineScene(p, aspect, t, u);
 
     // Gentle lens falloff, filmic highlights, and a final display transform.

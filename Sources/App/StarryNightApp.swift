@@ -297,7 +297,7 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
     @objc private func showAbout() {
         NSApplication.shared.orderFrontStandardAboutPanel(options: [
             .applicationName: "Starry Night",
-            .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.0",
+            .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.12.0",
             .credits: NSAttributedString(string: "Animated scenery, rendered at your display’s full resolution.\n\nAlpine Lake · Desert Dunes · Moonlit Coast\nLegacy Starry Night · Starlight City · Starship TNG\nThe Prancing Pony · Narnia: Lantern Waste\nBack to the Future", attributes: [.font: NSFont.systemFont(ofSize: 11)])
         ])
     }

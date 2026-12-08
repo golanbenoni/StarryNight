@@ -19,6 +19,8 @@ cp "$PROJECT_DIR/README.md" "$PACKAGE_DIR/Starry Night/Read Me.md"
 # Keep the guide's relative artwork and provenance links usable after unzipping.
 mkdir -p "$PACKAGE_DIR/Starry Night/docs/images" "$PACKAGE_DIR/Starry Night/Resources"
 cp "$PROJECT_DIR/docs/images/prancing-pony.jpg" "$PROJECT_DIR/docs/images/narnia-lantern-waste.jpg" "$PROJECT_DIR/docs/images/back-to-the-future.jpg" "$PACKAGE_DIR/Starry Night/docs/images/"
+cp "$PROJECT_DIR/docs/images/delorean-detail.jpg" "$PACKAGE_DIR/Starry Night/docs/images/"
 cp "$PROJECT_DIR/Resources/NarniaTrees.png" "$PROJECT_DIR/Resources/NarniaTrees-prompt.txt" "$PACKAGE_DIR/Starry Night/Resources/"
+cp "$PROJECT_DIR/Resources/HillValleyMaterials.png" "$PROJECT_DIR/Resources/HillValleyMaterials-prompt.txt" "$PACKAGE_DIR/Starry Night/Resources/"
 ditto -c -k --sequesterRsrc --keepParent "$PACKAGE_DIR/Starry Night" "$DIST_DIR/StarryNight-$VERSION.zip"
 echo "Created: $DIST_DIR/StarryNight-$VERSION.zip"

@@ -1,0 +1,279 @@
+// Original 1955 courthouse dress: Andrew's on-set photographs taken during the
+// 1985 production (theStudioTour.com/movies/backtothefuture/onsetphotos.php),
+// checked against ILM's original lightning frame. Dimensions are an artistic
+// reconstruction; later Universal backlot redresses are not the reference.
+
+// Solid flat-faced raking moulding, rather than a round pipe on the roof edge.
+static void btfCourtRaking(float3 ro,float3 rd,float2 a,float2 b,float halfHeight,
+                           float front,float back,thread NarniaHit &h) {
+    float2 along=normalize(b-a),across=float2(-along.y,along.x);
+    float3 q=float3(dot(ro.xy-a,along),dot(ro.xy-a,across),ro.z);
+    float3 v=float3(dot(rd.xy,along),dot(rd.xy,across),rd.z);
+    NarniaHit local={h.distance,float3(0),float3(0),0};
+    narniaBox(q,v,float3(0,-halfHeight,front),float3(length(b-a),halfHeight,back),3,local);
+    if(local.distance<h.distance) {
+        float2 n=along*local.normal.x+across*local.normal.y;
+        h={local.distance,ro+local.distance*rd,float3(n,local.normal.z),3};
+    }
+}
+
+// Physical 24-flute concave shaft. An outer analytic frustum selects only the
+// five angular grooves potentially visible to this ray; no distance-field march.
+static void btfCourtShaft(float3 ro,float3 rd,float x,thread NarniaHit &h) {
+    const float y0=2.35,y1=7.55,r0=.445,r1=.365,z=21.05;
+    if(!narniaBounds(ro,rd,float3(x-.46,y0,z-.46),float3(x+.46,y1,z+.46),h.distance))return;
+    NarniaHit outer={h.distance,float3(0),float3(0),0};
+    narniaCylinder(ro,rd,float3(x,y0,z),float3(x,y1,z),r0,r1,2,outer);
+    if(outer.material==0)return;
+    float pitch=6.283185307/24.0;
+    int groove=int(floor(atan2(outer.point.x-x,outer.point.z-z)/pitch));
+    const float radii[7]={1.0,.960,.941,.934,.941,.960,1.0};
+    for(int neighbour=-2;neighbour<=2;++neighbour) {
+        float base=float(groove+neighbour)*pitch;
+        for(uint face=0;face<6;++face) {
+            float f0=float(face)/6.0,f1=float(face+1)/6.0;
+            float a=base+pitch*f0,b=base+pitch*f1;
+            float k0=radii[face],k1=radii[face+1];
+            float2 u=float2(sin(a),cos(a))*k0,v=float2(sin(b),cos(b))*k1;
+            float3 p0=float3(x+u.x*r0,y0,z+u.y*r0),p1=float3(x+v.x*r0,y0,z+v.y*r0);
+            float3 p2=float3(x+u.x*r1,y1,z+u.y*r1),normal=normalize(cross(p1-p0,p2-p0));
+            float denominator=dot(normal,rd);
+            if(abs(denominator)<.000001)continue;
+            float d=dot(normal,p0-ro)/denominator;
+            if(d<=.001||d>=h.distance)continue;
+            float3 p=ro+rd*d;
+            if(p.y<y0||p.y>y1)continue;
+            float radius=mix(r0,r1,(p.y-y0)/(y1-y0));
+            float2 edge=(v-u)*radius;
+            float along=dot(p.xz-float2(x,z)-u*radius,edge)/dot(edge,edge);
+            if(along>=0&&along<=1)h={d,p,denominator>0?-normal:normal,2};
+        }
+    }
+}
+
+// Three-lobed acanthus leaf with a curled tip, in the capital's radial frame.
+static void btfCourtLeaf(float3 ro,float3 rd,float x,float angle,float y,
+                         float radial,float height,thread NarniaHit &h) {
+    float3 across=float3(cos(angle),0,-sin(angle)),out=float3(sin(angle),0,cos(angle));
+    float3 q=ro-float3(x,0,21.05),r=float3(dot(q,across),q.y,dot(q,out));
+    float3 d=float3(dot(rd,across),rd.y,dot(rd,out));
+    // Union of all four ellipsoid AABBs: |x|<=.163, |y-y0|<=height,
+    // radial-.090<=z<=radial+.150. Add a .001 numerical margin before
+    // rejecting the leaf; all four original surfaces and their order remain.
+    if(!narniaBounds(r,d,float3(-.164,y-height-.001,radial-.091),
+                       float3(.164,y+height+.001,radial+.151),h.distance))return;
+    NarniaHit leaf={h.distance,float3(0),float3(0),0};
+    narniaOrb(r,d,float3(0,y,radial),float3(.115,height,.078),3,leaf);
+    narniaOrb(r,d,float3(-.083,y-height*.15,radial-.025),float3(.080,height*.68,.065),3,leaf);
+    narniaOrb(r,d,float3(.083,y-height*.15,radial-.025),float3(.080,height*.68,.065),3,leaf);
+    narniaOrb(r,d,float3(0,y+height*.76,radial+.045),float3(.100,height*.24,.105),3,leaf);
+    if(leaf.material!=0&&leaf.distance<h.distance)
+        h={leaf.distance,ro+leaf.distance*rd,across*leaf.normal.x+float3(0,leaf.normal.y,0)+out*leaf.normal.z,3};
+}
+
+static void btfCourtColumn(float3 ro,float3 rd,float x,thread NarniaHit &h) {
+    if(!narniaBounds(ro,rd,float3(x-.84,1.27,20.21),float3(x+.84,8.35,21.89),h.distance))return;
+    narniaBox(ro,rd,float3(x-.78,1.27,20.27),float3(x+.78,1.46,21.83),3,h);
+    narniaBox(ro,rd,float3(x-.65,1.46,20.40),float3(x+.65,2.10,21.70),3,h);
+    narniaBox(ro,rd,float3(x-.73,2.10,20.32),float3(x+.73,2.22,21.78),3,h);
+    narniaCylinder(ro,rd,float3(x,2.22,21.05),float3(x,2.29,21.05),.56,.56,3,h);
+    narniaCylinder(ro,rd,float3(x,2.29,21.05),float3(x,2.37,21.05),.54,.46,3,h);
+    btfCourtShaft(ro,rd,x,h);
+    if(!narniaBounds(ro,rd,float3(x-.84,7.47,20.21),float3(x+.84,8.35,21.89),h.distance))return;
+    narniaCylinder(ro,rd,float3(x,7.49,21.05),float3(x,7.59,21.05),.39,.43,3,h);
+    narniaCylinder(ro,rd,float3(x,7.59,21.05),float3(x,8.15,21.05),.40,.57,3,h);
+    // Rotate each leaf's complete local bound about the column. The furthest
+    // horizontal corner is hypot(.163,radial+.150): .603 / .719 respectively.
+    // These padded row bounds exclude no leaf, for any camera or reflection.
+    bool lowerLeaves=narniaBounds(ro,rd,float3(x-.605,7.519,20.445),
+                                        float3(x+.605,7.921,21.655),h.distance);
+    bool upperLeaves=narniaBounds(ro,rd,float3(x-.721,7.739,20.329),
+                                        float3(x+.721,8.201,21.771),h.distance);
+    for(uint leaf=0;leaf<8;++leaf) {
+        float a=float(leaf)*.785398163;
+        if(lowerLeaves)btfCourtLeaf(ro,rd,x,a,7.72,.43,.20,h);
+        if(upperLeaves)btfCourtLeaf(ro,rd,x,a+.392699082,7.97,.55,.23,h);
+    }
+    narniaCylinder(ro,rd,float3(x,8.10,21.05),float3(x,8.19,21.05),.60,.63,3,h);
+    narniaBox(ro,rd,float3(x-.66,8.17,20.39),float3(x+.66,8.27,21.71),3,h);
+    narniaBox(ro,rd,float3(x-.70,8.27,20.35),float3(x+.70,8.35,21.75),3,h);
+}
+
+static void btfCourtWindow(float3 ro,float3 rd,float x,float bottom,float top,
+                           float halfWidth,bool attic,thread NarniaHit &h) {
+    if(!narniaBounds(ro,rd,float3(x-halfWidth-.27,bottom-.18,23.55),
+                      float3(x+halfWidth+.27,top+.22,24.55),h.distance))return;
+    narniaBox(ro,rd,float3(x-halfWidth,bottom,24.35),float3(x+halfWidth,top,24.39),54,h);
+    narniaBox(ro,rd,float3(x-halfWidth-.11,bottom-.05,23.88),float3(x-halfWidth+.025,top+.06,24.41),3,h);
+    narniaBox(ro,rd,float3(x+halfWidth-.025,bottom-.05,23.88),float3(x+halfWidth+.11,top+.06,24.41),3,h);
+    narniaBox(ro,rd,float3(x-halfWidth-.21,bottom-.15,23.58),float3(x+halfWidth+.21,bottom+.015,24.48),3,h);
+    narniaBox(ro,rd,float3(x-halfWidth-.18,top+.01,23.77),float3(x+halfWidth+.18,top+.17,24.48),3,h);
+    narniaBox(ro,rd,float3(x-halfWidth,bottom,24.23),float3(x+halfWidth,bottom+.055,24.40),4,h);
+    narniaBox(ro,rd,float3(x-halfWidth,top-.055,24.23),float3(x+halfWidth,top,24.40),4,h);
+    narniaBox(ro,rd,float3(x-.032,bottom,24.22),float3(x+.032,top,24.40),4,h);
+    if(!attic) {
+        float middle=mix(bottom,top,.5);
+        narniaBox(ro,rd,float3(x-halfWidth,middle-.025,24.22),float3(x+halfWidth,middle+.025,24.40),4,h);
+        for(uint pane=0;pane<2;++pane) {
+            float xx=x+(pane==0?-.5:.5)*halfWidth;
+            narniaBox(ro,rd,float3(xx-.014,bottom,24.25),float3(xx+.014,top,24.40),4,h);
+        }
+    }
+}
+
+// Closed annular clock moulding. Its recessed face must remain visible through
+// the opening; stacking ordinary solid cylinder caps would cover the dial.
+static void btfCourtClockRing(float3 ro,float3 rd,float inner,float outer,
+                              float front,float back,uint material,thread NarniaHit &h) {
+    float2 q=ro.xy-float2(0,10.71);
+    if(abs(rd.z)>.000001)for(uint cap=0;cap<2;++cap) {
+        float d=((cap==0?front:back)-ro.z)/rd.z;
+        float radius=length(q+rd.xy*d);
+        if(d>.001&&d<h.distance&&radius>=inner&&radius<=outer)
+            h={d,ro+rd*d,float3(0,0,cap==0?-1.0:1.0),material};
+    }
+    float a=dot(rd.xy,rd.xy),b=dot(q,rd.xy);
+    if(a<.000001)return;
+    for(uint wall=0;wall<2;++wall) {
+        float radius=wall==0?outer:inner;
+        float c=dot(q,q)-radius*radius,discriminant=b*b-a*c;
+        if(discriminant<0)continue;
+        for(uint root=0;root<2;++root) {
+            float d=(-b+(root==0?-1.0:1.0)*sqrt(discriminant))/a;
+            float z=ro.z+rd.z*d;
+            if(d>.001&&d<h.distance&&z>=front&&z<=back) {
+                float2 n=normalize(q+rd.xy*d)*(wall==0?1.0:-1.0);
+                h={d,ro+rd*d,float3(n,0),material};
+            }
+        }
+    }
+}
+
+static void btfCourtClock(float3 ro,float3 rd,thread NarniaHit &h) {
+    if(!narniaBounds(ro,rd,float3(-1.50,9.25,19.42),float3(1.50,12.15,20.10),h.distance))return;
+    btfCourtClockRing(ro,rd,1.16,1.30,19.82,19.99,3,h);
+    btfCourtClockRing(ro,rd,1.09,1.235,19.68,19.83,7,h);
+    btfCourtClockRing(ro,rd,1.065,1.15,19.61,19.69,3,h);
+    btfCourtClockRing(ro,rd,1.04,1.105,19.535,19.62,7,h);
+    narniaCylinder(ro,rd,float3(0,10.71,19.60),float3(0,10.71,19.57),1.04,1.04,6,h);
+    // Physical metal hands and hub, just in front of the matching shaded dial.
+    for(uint hand=0;hand<2;++hand) {
+        float a=hand==0?4.0/60.0*6.283185307:(10.0+4.0/60.0)/12.0*6.283185307;
+        float reach=(hand==0?.80:.58)*1.04,halfWidth=hand==0?.019:.027;
+        float2 direction=float2(-sin(a),cos(a)),side=float2(direction.y,-direction.x);
+        float2 root=float2(0,10.71),tip=root+direction*reach;
+        narniaQuad(ro,rd,float3(root+side*halfWidth,19.525),float3(tip+side*halfWidth*.37,19.525),
+                   float3(tip-side*halfWidth*.37,19.525),float3(root-side*halfWidth,19.525),7,h);
+        narniaCylinder(ro,rd,float3(root-direction*.12,19.535),float3(root,19.535),halfWidth,halfWidth,7,h);
+    }
+    narniaCylinder(ro,rd,float3(0,10.71,19.54),float3(0,10.71,19.50),.055,.055,7,h);
+}
+
+__attribute__((noinline)) static void btfCourthouse(float3 ro,float3 rd,thread NarniaHit &h) {
+    if(!narniaBounds(ro,rd,float3(-14.0,0,16.90),float3(14.0,12.9,33.0),h.distance))return;
+    // Two bays per wing, with a short attic window register above the tall
+    // principal windows. The backing wall is behind the actual window reveals.
+    narniaBox(ro,rd,float3(-13.65,1.20,24.51),float3(13.65,8.72,32.0),52,h);
+    narniaBox(ro,rd,float3(-13.88,.25,23.72),float3(13.88,1.22,32.20),3,h);
+    narniaBox(ro,rd,float3(-13.75,1.22,23.88),float3(13.75,1.42,32.10),3,h);
+    const float2 bands[4]={float2(1.42,1.88),float2(3.76,4.62),float2(6.69,7.46),float2(8.12,8.72)};
+    for(uint band=0;band<4;++band) {
+        if(band<2) {
+            narniaBox(ro,rd,float3(-13.65,bands[band].x,23.98),float3(-1.94,bands[band].y,24.53),52,h);
+            narniaBox(ro,rd,float3(1.94,bands[band].x,23.98),float3(13.65,bands[band].y,24.53),52,h);
+        } else narniaBox(ro,rd,float3(-13.65,bands[band].x,23.98),float3(13.65,bands[band].y,24.53),52,h);
+    }
+    for(uint wing=0;wing<2;++wing) {
+        float signX=wing==0?-1.0:1.0;
+        if(!narniaBounds(ro,rd,float3(wing==0?-13.95:7.17,1.37,23.55),
+                           float3(wing==0?-7.17:13.95,8.78,24.56),h.distance))continue;
+        for(uint pier=0;pier<3;++pier) {
+            float nearX=pier==0?7.18:pier==1?9.97:12.71;
+            float farX=pier==0?8.07:pier==1?10.76:13.65;
+            narniaBox(ro,rd,float3(min(nearX*signX,farX*signX),1.42,23.98),
+                      float3(max(nearX*signX,farX*signX),8.72,24.53),52,h);
+        }
+        for(uint bay=0;bay<2;++bay) {
+            float x=signX*(9.02+float(bay)*2.74);
+            btfCourtWindow(ro,rd,x,1.89,3.75,.82,false,h);
+            btfCourtWindow(ro,rd,x,4.63,6.68,.82,false,h);
+            btfCourtWindow(ro,rd,x,7.47,8.11,.82,true,h);
+        }
+        float x=signX*13.39;
+        narniaBox(ro,rd,float3(x-.22,1.42,23.76),float3(x+.22,8.76,24.53),3,h);
+        narniaBox(ro,rd,float3(x-.29,8.37,23.66),float3(x+.29,8.76,24.63),3,h);
+    }
+    narniaBox(ro,rd,float3(-13.83,4.21,23.76),float3(13.83,4.37,32.15),3,h);
+    narniaBox(ro,rd,float3(-13.85,8.48,23.76),float3(13.85,8.67,32.20),3,h);
+    narniaBox(ro,rd,float3(-13.97,8.67,23.58),float3(13.97,8.84,32.32),3,h);
+    narniaBox(ro,rd,float3(-13.82,8.84,23.74),float3(13.82,9.01,32.16),3,h);
+    narniaBox(ro,rd,float3(-13.64,9.01,23.96),float3(13.64,9.17,32.0),3,h);
+
+    // Central masonry piers leave real openings around the windows and doors.
+    if(narniaBounds(ro,rd,float3(-7.19,1.34,23.67),float3(7.19,8.49,24.56),h.distance)) {
+    for(uint side=0;side<2;++side) {
+        float s=side==0?-1.0:1.0;
+        narniaBox(ro,rd,float3(min(s*4.56,s*7.18),1.42,24.20),float3(max(s*4.56,s*7.18),8.48,24.55),52,h);
+        narniaBox(ro,rd,float3(min(s*1.70,s*3.0),1.42,24.20),float3(max(s*1.70,s*3.0),8.48,24.55),52,h);
+        btfCourtWindow(ro,rd,s*3.77,1.89,3.75,.76,false,h);
+        btfCourtWindow(ro,rd,s*3.77,4.63,6.68,.76,false,h);
+        float edge=s*6.72;
+        narniaBox(ro,rd,float3(edge-.26,1.42,23.98),float3(edge+.26,8.35,24.54),3,h);
+    }
+    narniaBox(ro,rd,float3(-1.70,4.68,24.20),float3(1.70,8.48,24.55),52,h);
+    narniaBox(ro,rd,float3(-1.42,1.35,24.40),float3(1.42,4.33,24.46),4,h);
+    narniaBox(ro,rd,float3(-1.70,1.35,23.91),float3(-1.42,4.42,24.51),3,h);
+    narniaBox(ro,rd,float3(1.42,1.35,23.91),float3(1.70,4.42,24.51),3,h);
+    narniaBox(ro,rd,float3(-1.80,4.33,23.82),float3(1.80,4.54,24.51),3,h);
+    narniaBox(ro,rd,float3(-1.93,4.54,23.70),float3(1.93,4.65,24.55),3,h);
+    narniaTriangle(ro,rd,float3(-1.90,4.65,23.85),float3(1.90,4.65,23.85),float3(0,5.18,23.85),3,h);
+    btfCourtRaking(ro,rd,float2(-1.94,4.65),float2(0,5.20),.065,23.68,24.15,h);
+    btfCourtRaking(ro,rd,float2(0,5.20),float2(1.94,4.65),.065,23.68,24.15,h);
+    // Rectangular transom and paired panelled doors, with no invented fanlight.
+    narniaBox(ro,rd,float3(-1.38,3.82,24.26),float3(1.38,4.28,24.43),54,h);
+    narniaBox(ro,rd,float3(-1.43,3.76,24.12),float3(1.43,3.85,24.45),4,h);
+    narniaBox(ro,rd,float3(-.045,1.37,24.13),float3(.045,4.29,24.46),4,h);
+    for(uint door=0;door<2;++door) {
+        float x=door==0?-.72:.72;
+        for(uint panel=0;panel<2;++panel) {
+            float y=1.83+float(panel)*1.02;
+            narniaBox(ro,rd,float3(x-.53,y-.35,24.21),float3(x+.53,y+.35,24.39),4,h);
+        }
+        narniaCylinder(ro,rd,float3(x+(door==0?.49:-.49),2.48,24.12),
+                       float3(x+(door==0?.49:-.49),2.73,24.12),.026,.026,55,h);
+    }
+    }
+    // Shallow broad treads and projecting nosings.
+    if(narniaBounds(ro,rd,float3(-7.98,0,16.97),float3(7.98,1.41,24.56),h.distance)) {
+    for(uint step=0;step<9;++step) {
+        float y=float(step)*.145,z=17.02+float(step)*.36;
+        narniaBox(ro,rd,float3(-7.93,0,z),float3(7.93,y+.145,24.1),3,h);
+        narniaBox(ro,rd,float3(-7.97,y+.105,z-.045),float3(7.97,y+.145,z+.17),3,h);
+    }
+    narniaBox(ro,rd,float3(-7.93,1.305,20.10),float3(7.93,1.40,24.55),3,h);
+    }
+    for(uint column=0;column<4;++column)btfCourtColumn(ro,rd,-6.18+float(column)*4.12,h);
+
+    // Deep, stepped entablature and a flat-faced framed brick tympanum.
+    if(narniaBounds(ro,rd,float3(-7.69,8.34,19.57),float3(7.69,9.41,25.91),h.distance)) {
+    narniaBox(ro,rd,float3(-7.24,8.35,20.18),float3(7.24,8.48,25.45),3,h);
+    narniaBox(ro,rd,float3(-7.32,8.48,20.06),float3(7.32,8.60,25.53),3,h);
+    narniaBox(ro,rd,float3(-7.30,8.60,20.13),float3(7.30,8.91,25.50),3,h);
+    narniaBox(ro,rd,float3(-7.43,8.91,19.91),float3(7.43,9.04,25.64),3,h);
+    narniaBox(ro,rd,float3(-7.62,9.04,19.66),float3(7.62,9.19,25.83),3,h);
+    narniaBox(ro,rd,float3(-7.68,9.19,19.58),float3(7.68,9.26,25.90),3,h);
+    narniaBox(ro,rd,float3(-7.58,9.26,19.72),float3(7.58,9.40,25.78),3,h);
+    }
+    if(narniaBounds(ro,rd,float3(-7.91,9.20,19.52),float3(7.91,12.70,30.11),h.distance)) {
+    narniaTriangle(ro,rd,float3(-7.52,9.40,19.96),float3(7.52,9.40,19.96),float3(0,12.25,19.96),52,h);
+    for(uint side=0;side<2;++side) {
+        float2 a=side==0?float2(-7.67,9.37):float2(0,12.43);
+        float2 b=side==0?float2(0,12.43):float2(7.67,9.37);
+        btfCourtRaking(ro,rd,a,b,.115,19.67,20.18,h);
+        btfCourtRaking(ro,rd,a+float2(0,.095),b+float2(0,.095),.060,19.54,20.24,h);
+        btfCourtRaking(ro,rd,a+float2(0,.185),b+float2(0,.185),.045,19.65,20.33,h);
+        narniaQuad(ro,rd,float3(a,20.05),float3(b,20.05),float3(b,30.10),float3(a,30.10),7,h);
+    }
+    }
+    btfCourtClock(ro,rd,h);
+}
