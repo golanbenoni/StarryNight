@@ -479,6 +479,7 @@ static float3 legacyNight(float2 displayPixel, float t, constant NightUniforms &
 #include "Starship.metalinc"
 #include "PrancingPony.metalinc"
 #include "Narnia.metalinc"
+#include "BackToTheFuture.metalinc"
 #include "DisplayCare.metalinc"
 
 // A specialized pipeline lets Metal remove unrelated scene branches and their
@@ -516,6 +517,7 @@ fragment float4 nightFragment(NightVertexOut in [[stage_in]], constant NightUnif
     else if (scene == 5) col = starshipScene(p, aspect, t, u, registryAtlas, registrySampler);
     else if (scene == 6) col = prancingPonyScene(p, aspect, t, u, ponySignAtlas, ponyMaterials, registrySampler);
     else if (scene == 7) col = narniaScene(p, aspect, t, u, narniaTrees, registrySampler);
+    else if (scene == 8) col = backToTheFutureScene(p, aspect, t, u, ponyMaterials, registrySampler);
     else col = alpineScene(p, aspect, t, u);
 
     // Gentle lens falloff, filmic highlights, and a final display transform.

@@ -76,7 +76,7 @@ private final class PerformanceLibrary {
         // exist. Resolve even the generic path with an empty values set.
         var fragment = base.functionConstantsDictionary.isEmpty ? base
             : try library.makeFunction(name: "nightFragment", constantValues: MTLFunctionConstantValues())
-        if !forceBase, [6, 7].contains(scene), let name = sceneConstant, let constant = base.functionConstantsDictionary[name] {
+        if !forceBase, [6, 7, 8].contains(scene), let name = sceneConstant, let constant = base.functionConstantsDictionary[name] {
             let values = MTLFunctionConstantValues()
             if constant.type == .bool {
                 var enabled = true
@@ -177,12 +177,13 @@ enum VerifyPerformance {
             print("""
             Usage: VerifyPerformance [--baseline library.metallib] [--candidate library.metallib]
               [--resources atlas-directory] [--sizes 3024x1986,3024x1964,3840x2160]
-              [--samples 12] [--warmup 5] [--pony-only | --narnia-only] [--capture] [--output directory]
+              [--samples 12] [--warmup 5] [--pony-only | --narnia-only | --bttf-only] [--capture] [--output directory]
               [--scene-constant specializedScene] [--baseline-force-base] [--candidate-force-base]
             --narnia-only renders scene 7 at 0/60/180/300/900 seconds for every size.
+            --bttf-only renders scene 8 through its drive, lightning and fire-trail phases.
             In that mode, --candidate selects that library alone; otherwise --baseline
             selects a single current library. One of those flags is required and must
-            name a Narnia-capable library. No comparison to older scenes is made.
+            name a library that supports the requested scene. No comparison to older scenes is made.
             Resources default to ./Resources; --resources overrides this directory.
             Samples and warmups are clamped to at least 12 and 5. Capture saves only
             native-size Pony camera 0/180/300 before/after PNGs. Reports save incrementally.
@@ -196,8 +197,10 @@ enum VerifyPerformance {
             return args[index + 1]
         }
         let narniaOnly = args.contains("--narnia-only")
-        guard !narniaOnly || args.contains("--candidate") || args.contains("--baseline") else {
-            throw PerformanceError(message: "--narnia-only requires a current Narnia-capable --candidate or --baseline library")
+        let bttfOnly = args.contains("--bttf-only")
+        let newSceneOnly = narniaOnly || bttfOnly
+        guard !newSceneOnly || args.contains("--candidate") || args.contains("--baseline") else {
+            throw PerformanceError(message: "New-scene checks require a current scene-capable --candidate or --baseline library")
         }
         let output = URL(fileURLWithPath: value("--output", "build/verification/performance"), isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -214,9 +217,9 @@ enum VerifyPerformance {
             "build/performance-before-v1.9.2/Starry Night.app/Contents/Resources/default.metallib"))
         let resources = URL(fileURLWithPath: value("--resources", "Resources"), isDirectory: true)
         var libraries: [PerformanceLibrary] = []
-        // An older shader renders its fallback scene for ID 7. Never label that
-        // unrelated image as a baseline for Narnia's new renderer.
-        if !narniaOnly || !args.contains("--candidate") {
+        // Older libraries render their fallback for new IDs. Do not label
+        // that unrelated image as a baseline for a newly added renderer.
+        if !newSceneOnly || !args.contains("--candidate") {
             libraries.append(try PerformanceLibrary(label: "baseline", url: baselineURL,
                 device: device, forceBase: args.contains("--baseline-force-base"), sceneConstant: constant, resources: resources))
         }
@@ -224,12 +227,12 @@ enum VerifyPerformance {
             libraries.append(try PerformanceLibrary(label: "candidate", url: URL(fileURLWithPath: value("--candidate", "")),
                 device: device, forceBase: args.contains("--candidate-force-base"), sceneConstant: constant, resources: resources))
         }
-        let scene = narniaOnly ? 7 : 6
-        let times: [Float] = narniaOnly ? [0, 60, 180, 300, 900] : [0, 60, 120, 180, 240, 300, 345]
+        let scene = bttfOnly ? 8 : (narniaOnly ? 7 : 6)
+        let times: [Float] = bttfOnly ? [0, 12, 42, 52, 55, 56, 61, 67, 95, 900] : (narniaOnly ? [0, 60, 180, 300, 900] : [0, 60, 120, 180, 240, 300, 345])
         var cases = sizes.flatMap { width, height in
             times.map { PerformanceCase(scene: scene, time: $0, width: width, height: height) }
         }
-        if !narniaOnly, !args.contains("--pony-only"), let native = sizes.first {
+        if !newSceneOnly, !args.contains("--pony-only"), let native = sizes.first {
             cases += (0..<6).map { PerformanceCase(scene: $0, time: 12, width: native.0, height: native.1) }
         }
         let process = Process(); let pipe = Pipe()
@@ -251,7 +254,7 @@ enum VerifyPerformance {
             "method": "5+ warmups and 12+ samples. " + (libraries.count == 2
                 ? "Before/after alternate AB then BA each frame. " : "One selected library is measured without a before/after comparison. ")
                 + "Same full-resolution triangle, uniforms, textures and sampler as production. GPU command durations exclude display synchronization and are not measured presentation FPS.",
-            "mode": narniaOnly ? "narnia-only" : (args.contains("--pony-only") ? "pony-only" : "pony-and-existing-scenes"),
+            "mode": bttfOnly ? "bttf-only" : (narniaOnly ? "narnia-only" : (args.contains("--pony-only") ? "pony-only" : "pony-and-existing-scenes")),
             "competingProcessSnapshot": contenders, "sceneFunctionConstant": constant,
             "libraries": libraries.map { ["label": $0.label, "path": $0.url.path, "forceBase": $0.forceBase,
                 "sha256": SHA256.hash(data: (try? Data(contentsOf: $0.url)) ?? Data()).map { String(format: "%02x", $0) }.joined()] as [String: Any] }, "cases": [[String: Any]]()]

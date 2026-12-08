@@ -21,7 +21,7 @@ enum VerifyPreferences {
             var value = NightPreferences.load(defaults: nil, snapshotURLs: [app, host])
             require(value.scene == 6 && !value.showCalendar, "restricted host reads companion settings")
             require(!FileManager.default.isWritableFile(atPath: app.path), "host cannot write companion snapshot")
-            value.scene = NightScene.narnia.rawValue
+            value.scene = NightScene.backToTheFuture.rawValue
             value.showWeather = false
             value.save(defaults: nil, snapshotURL: host)
             require(NightPreferences.load(defaults: nil, snapshotURLs: [app, host]) == value,
@@ -33,15 +33,18 @@ enum VerifyPreferences {
         let directory = URL(fileURLWithPath: "/private/tmp/StarryNightPreferences-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let stableScenes: [NightScene] = [.alpine, .dunes, .coast, .legacy, .modernCity, .starship, .prancingPony, .narnia]
-        require(NightScene.allCases == stableScenes && stableScenes.map(\.rawValue) == Array(0...7),
-                "adding Narnia preserves every existing scene identifier and appends scene 7")
-        require(NightScene.narnia.title == "Narnia · Lantern Waste" && !NightScene.narnia.subtitle.isEmpty && !NightScene.narnia.symbol.isEmpty,
-                "the eighth scene has complete picker metadata")
+        let stableScenes: [NightScene] = [.alpine, .dunes, .coast, .legacy, .modernCity, .starship, .prancingPony, .narnia, .backToTheFuture]
+        require(NightScene.allCases == stableScenes && stableScenes.map(\.rawValue) == Array(0...8),
+                "adding Back to the Future preserves every existing scene identifier and appends scene 8")
+        require(NightScene.backToTheFuture.title == "Back to the Future" && !NightScene.backToTheFuture.subtitle.isEmpty && !NightScene.backToTheFuture.symbol.isEmpty,
+                "the ninth scene has complete picker metadata")
         require(NightScene.narnia.densityControlTitle == "Snowfall" && NightScene.prancingPony.densityControlTitle == "Rain"
+                && NightScene.backToTheFuture.densityControlTitle == "Rain"
                 && NightScene.alpine.densityControlTitle == "Stars", "density control names reflect the scene")
         require(!NightScene.narnia.supportsAurora && !NightScene.narnia.supportsMeteors && NightScene.alpine.supportsAurora,
                 "Narnia disables unsupported aurora and meteor controls")
+        require(!NightScene.backToTheFuture.supportsAurora && !NightScene.backToTheFuture.supportsMeteors,
+                "Back to the Future disables unsupported aurora and meteor controls")
         for scene in stableScenes {
             var preference = NightPreferences()
             preference.scene = scene.rawValue
@@ -50,8 +53,8 @@ enum VerifyPreferences {
         }
         let high = NightPreferences.fromBridgeURL(URL(string: "starrynight://preferences?scene=999&starDensity=99")!)
         let low = NightPreferences.fromBridgeURL(URL(string: "starrynight://preferences?scene=-1&starDensity=-99")!)
-        require(high?.scene == 7 && high?.starDensity == 1 && low?.scene == 0 && low?.starDensity == 0.25,
-                "unknown scene IDs and snowfall density clamp to supported limits")
+        require(high?.scene == 8 && high?.starDensity == 1 && low?.scene == 0 && low?.starDensity == 0.25,
+                "unknown scene IDs and precipitation density clamp to supported limits")
         let app = directory.appendingPathComponent("app/Preferences.plist")
         let host = directory.appendingPathComponent("host/Preferences.plist")
         try FileManager.default.createDirectory(at: host.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -95,7 +98,7 @@ enum VerifyPreferences {
         process.waitUntilExit()
         require(process.terminationStatus == 0, "restricted host subprocess succeeds")
         let latest = NightPreferences.load(defaults: nil, snapshotURLs: [app, host])
-        require(latest.scene == NightScene.narnia.rawValue && !latest.showWeather && !latest.showCalendar,
+        require(latest.scene == NightScene.backToTheFuture.rawValue && !latest.showWeather && !latest.showCalendar,
                 "newer host settings preserve information choices")
         let bridged = latest.bridgeURL.flatMap(NightPreferences.fromBridgeURL)
         require(bridged == latest, "Done URL carries the complete new host settings")

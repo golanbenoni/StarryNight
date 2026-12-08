@@ -97,7 +97,7 @@ final class NightGraphics {
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
         var specializedPipelines: [UInt32: MTLRenderPipelineState] = [:]
         if fragmentName == "nightFragment", supportsSceneSpecialization {
-            for choice in [NightScene.prancingPony, .narnia] {
+            for choice in [NightScene.prancingPony, .narnia, .backToTheFuture] {
                 var scene = UInt32(choice.rawValue)
                 let constants = MTLFunctionConstantValues()
                 constants.setConstantValue(&scene, type: .uint, index: 0)

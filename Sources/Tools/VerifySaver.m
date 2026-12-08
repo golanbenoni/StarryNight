@@ -81,13 +81,13 @@ static BOOL verifyOptions(NSWindow *sheet) {
         }
         controls++;
     }
-    for (NSString *title in @[@"Alpine Lake", @"Desert Dunes", @"Moonlit Coast", @"Legacy Starry Night", @"Starlight City", @"Starship · TNG", @"The Prancing Pony", @"Narnia · Lantern Waste", @"Enable Display Care", @"Rotate scenes every 10 minutes", @"Fade to black after 20 minutes", @"Reset to defaults"]) {
+    for (NSString *title in @[@"Alpine Lake", @"Desert Dunes", @"Moonlit Coast", @"Legacy Starry Night", @"Starlight City", @"Starship · TNG", @"The Prancing Pony", @"Narnia · Lantern Waste", @"Back to the Future", @"Enable Display Care", @"Rotate scenes every 10 minutes", @"Fade to black after 20 minutes", @"Reset to defaults"]) {
         if (![titles containsObject:title]) {
             fprintf(stderr, "Missing screen saver option: %s\n", title.UTF8String); return NO;
         }
     }
-    if (controls != 23) {
-        fprintf(stderr, "Expected 23 interactive screen saver options, found %lu\n", (unsigned long)controls); return NO;
+    if (controls != 24) {
+        fprintf(stderr, "Expected 24 interactive screen saver options, found %lu\n", (unsigned long)controls); return NO;
     }
     BOOL careEnabled = care.state == NSControlStateValueOn;
     if (rotate.enabled != careEnabled || black.enabled != careEnabled) {
@@ -97,7 +97,7 @@ static BOOL verifyOptions(NSWindow *sheet) {
     if (!NSContainsRect(sheet.contentView.bounds, doneRect)) {
         fprintf(stderr, "The options Done button is clipped\n"); return NO;
     }
-    printf("Options: all eight scenes and %lu interactive controls reachable by scrolling.\n", (unsigned long)controls);
+    printf("Options: all nine scenes and %lu interactive controls reachable by scrolling.\n", (unsigned long)controls);
     return YES;
 }
 

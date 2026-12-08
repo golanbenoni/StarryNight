@@ -77,7 +77,7 @@ enum VerifyNight {
             try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent(name))
         }
         var results: [[String: Any]] = []
-        let names = ["alpine-lake", "desert-dunes", "moonlit-coast", "legacy-starry-night", "starlight-city", "starship-tng", "prancing-pony", "narnia-lantern-waste"]
+        let names = ["alpine-lake", "desert-dunes", "moonlit-coast", "legacy-starry-night", "starlight-city", "starship-tng", "prancing-pony", "narnia-lantern-waste", "back-to-the-future"]
         precondition(names.count == NightScene.allCases.count, "Render checks and scene choices disagree")
         let scenes: [Int]
         if arguments.contains("--scene") {
@@ -187,6 +187,33 @@ enum VerifyNight {
                 for time: Float in [0, 90, 300, 900, 3600] {
                     _ = try render(preferences, time: time)
                     try savePNG(pixels(), name: "narnia-lantern-waste-\(Int(time)).png")
+                }
+            }
+            if scene == NightScene.backToTheFuture.rawValue {
+                var sparse = preferences
+                sparse.starDensity = 0.25
+                _ = try render(sparse, time: 12)
+                let lightRain = pixels()
+                var dense = preferences
+                dense.starDensity = 1
+                _ = try render(dense, time: 12)
+                let heavyRain = pixels()
+                var changedRain = 0
+                for i in stride(from: 0, to: lightRain.count, by: 4) {
+                    let delta = abs(Int(lightRain[i]) - Int(heavyRain[i]))
+                        + abs(Int(lightRain[i+1]) - Int(heavyRain[i+1]))
+                        + abs(Int(lightRain[i+2]) - Int(heavyRain[i+2]))
+                    if delta > 3 { changedRain += 1 }
+                }
+                precondition(changedRain > width * height / 2000,
+                             "Hill Valley's Rain control must change visible precipitation")
+                try savePNG(lightRain, name: "back-to-the-future-light-rain.png")
+                try savePNG(heavyRain, name: "back-to-the-future-heavy-rain.png")
+                // Inspect departure, residual trails, loop boundary, and long runs.
+                // These are the actual production fragment, without the info overlay.
+                for time: Float in [0, 42, 52, 55, 55.1, 56, 61, 67, 95.98, 96, 900, 3600] {
+                    _ = try render(preferences, time: time)
+                    try savePNG(pixels(), name: "back-to-the-future-\(time).png")
                 }
             }
             var durations: [Double] = []

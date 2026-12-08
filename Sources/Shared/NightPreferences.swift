@@ -3,20 +3,20 @@ import ScreenSaver
 import Darwin
 
 enum NightScene: Int, CaseIterable {
-    case alpine = 0, dunes = 1, coast = 2, legacy = 3, modernCity = 4, starship = 5, prancingPony = 6, narnia = 7
+    case alpine = 0, dunes = 1, coast = 2, legacy = 3, modernCity = 4, starship = 5, prancingPony = 6, narnia = 7, backToTheFuture = 8
     var title: String {
-        switch self { case .alpine: return "Alpine Lake"; case .dunes: return "Desert Dunes"; case .coast: return "Moonlit Coast"; case .legacy: return "Legacy Starry Night"; case .modernCity: return "Starlight City"; case .starship: return "Starship · TNG"; case .prancingPony: return "The Prancing Pony"; case .narnia: return "Narnia · Lantern Waste" }
+        switch self { case .alpine: return "Alpine Lake"; case .dunes: return "Desert Dunes"; case .coast: return "Moonlit Coast"; case .legacy: return "Legacy Starry Night"; case .modernCity: return "Starlight City"; case .starship: return "Starship · TNG"; case .prancingPony: return "The Prancing Pony"; case .narnia: return "Narnia · Lantern Waste"; case .backToTheFuture: return "Back to the Future" }
     }
     var subtitle: String {
-        switch self { case .alpine: return "Aurora over still water"; case .dunes: return "An ocean of sand and stars"; case .coast: return "Silver light on the open sea"; case .legacy: return "The original city of lights"; case .modernCity: return "From sunrise to city lights"; case .starship: return "A Galaxy-class warp voyage"; case .prancingPony: return "A cinematic journey through Bree"; case .narnia: return "Snowfall beneath the lamppost" }
+        switch self { case .alpine: return "Aurora over still water"; case .dunes: return "An ocean of sand and stars"; case .coast: return "Silver light on the open sea"; case .legacy: return "The original city of lights"; case .modernCity: return "From sunrise to city lights"; case .starship: return "A Galaxy-class warp voyage"; case .prancingPony: return "A cinematic journey through Bree"; case .narnia: return "Snowfall beneath the lamppost"; case .backToTheFuture: return "Lightning over Hill Valley" }
     }
     var symbol: String {
-        switch self { case .alpine: return "mountain.2.fill"; case .dunes: return "sun.haze.fill"; case .coast: return "water.waves"; case .legacy: return "building.2.fill"; case .modernCity: return "building.2.crop.circle"; case .starship: return "sparkles"; case .prancingPony: return "cloud.rain.fill"; case .narnia: return "snowflake" }
+        switch self { case .alpine: return "mountain.2.fill"; case .dunes: return "sun.haze.fill"; case .coast: return "water.waves"; case .legacy: return "building.2.fill"; case .modernCity: return "building.2.crop.circle"; case .starship: return "sparkles"; case .prancingPony: return "cloud.rain.fill"; case .narnia: return "snowflake"; case .backToTheFuture: return "bolt.fill" }
     }
 
     var densityControlTitle: String {
         switch self {
-        case .prancingPony: return "Rain"
+        case .prancingPony, .backToTheFuture: return "Rain"
         case .narnia: return "Snowfall"
         default: return "Stars"
         }
@@ -24,14 +24,14 @@ enum NightScene: Int, CaseIterable {
 
     var densityControlHelp: String {
         switch self {
-        case .prancingPony: return "Adjust the rainfall"
+        case .prancingPony, .backToTheFuture: return "Adjust the rainfall"
         case .narnia: return "Adjust the snowfall"
         default: return "Adjust the star field"
         }
     }
 
     var supportsAurora: Bool { self == .alpine }
-    var supportsMeteors: Bool { self != .legacy && self != .starship && self != .prancingPony && self != .narnia }
+    var supportsMeteors: Bool { self != .legacy && self != .starship && self != .prancingPony && self != .narnia && self != .backToTheFuture }
 }
 
 // The companion and macOS's legacy saver run in different preference sandboxes.

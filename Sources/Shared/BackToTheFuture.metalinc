@@ -1,0 +1,550 @@
+// An original geometric interpretation of Hill Valley, 1955. All buildings,
+// vehicle panels, rain, lightning and fire are rendered in real time. The
+// analytic intersection primitives are shared with the preceding Narnia file.
+#ifndef STARRY_NIGHT_BACK_TO_THE_FUTURE
+#define STARRY_NIGHT_BACK_TO_THE_FUTURE
+
+static float btfPhase(float t) { return fmod(max(0.0, t), 96.0); }
+static float btfFlash(float s) { return exp(-pow((s - 55.0) / .17, 2.0)) * .65; }
+static bool btfCarVisible(float s) { return s < 55.0; }
+static float btfTrailGain(float s) {
+    return smoothstep(54.8, 55.6, s) * (1.0 - smoothstep(58.0, 70.0, s));
+}
+static float btfCarX(float s) {
+    if (s < 12.0) return mix(-24.0, -3.5, smoothstep(0.0, 12.0, s));
+    return -3.5 + 12.0 * pow(smoothstep(42.0, 55.0, s), 2.7);
+}
+
+static void btfCamera(float t, thread float3 &ro, thread float3 &right,
+                      thread float3 &up, thread float3 &forward) {
+    ro = float3(8.8 + 1.8 * sin(t * .011), 3.45 + .25 * sin(t * .017), -16.8 + .65 * sin(t * .013));
+    float3 target = float3(.8 + .55 * sin(t * .009), 5.45, 15.0);
+    forward = normalize(target - ro);
+    right = normalize(cross(forward, float3(0, 1, 0)));
+    up = normalize(cross(right, forward));
+}
+
+static void btfCourthouse(float3 ro, float3 rd, thread NarniaHit &h) {
+    if (!narniaBounds(ro, rd, float3(-13.0, 0, 19.0), float3(13.0, 12.8, 33.0), h.distance)) return;
+    narniaBox(ro, rd, float3(-12.3, .45, 24), float3(12.3, 8.8, 32.0), 52, h);
+    for (uint wing = 0; wing < 2; ++wing) {
+        float x = wing == 0 ? -10.05 : 10.05;
+        for (uint floor = 0; floor < 2; ++floor) {
+            float y = 3.13 + float(floor) * 3.12;
+            narniaBox(ro, rd, float3(x-.83,y-1.15,23.88), float3(x+.83,y+1.15,24.02), 54, h);
+            narniaBox(ro, rd, float3(x-.94,y-1.23,23.72), float3(x+.94,y-1.09,24.03), 3, h);
+            narniaBox(ro, rd, float3(x-.94,y+1.09,23.77), float3(x+.94,y+1.23,24.03), 3, h);
+            narniaBox(ro, rd, float3(x-.94,y-1.2,23.80), float3(x-.80,y+1.2,24.03), 3, h);
+            narniaBox(ro, rd, float3(x+.80,y-1.2,23.80), float3(x+.94,y+1.2,24.03), 3, h);
+            narniaBox(ro, rd, float3(x-.035,y-1.15,23.75), float3(x+.035,y+1.15,24.03), 3, h);
+            narniaBox(ro, rd, float3(x-.83,y-.025,23.75), float3(x+.83,y+.025,24.03), 3, h);
+        }
+    }
+    // Rusticated plinth, projecting cornices and broad, shallow stone steps.
+    narniaBox(ro, rd, float3(-12.7, .15, 23.6), float3(12.7, 1.15, 32.3), 3, h);
+    narniaBox(ro, rd, float3(-12.7, 8.55, 23.65), float3(12.7, 8.95, 32.3), 3, h);
+    narniaBox(ro, rd, float3(-12.5, 8.97, 23.8), float3(12.5, 9.17, 32.15), 3, h);
+    for (uint i = 0; i < 7; ++i) {
+        float y = float(i) * .16, z = 17.25 + float(i) * .43;
+        narniaBox(ro, rd, float3(-8.5 + .08 * float(i), 0, z),
+                  float3(8.5 - .08 * float(i), y + .16, 24.1), 3, h);
+    }
+    narniaBox(ro, rd, float3(-8.0, 1.12, 20.05), float3(8.0, 1.35, 25.0), 3, h);
+    // Four full-height tapered columns with separate bases and capitals.
+    for (uint i = 0; i < 4; ++i) {
+        float x = -6.0 + float(i) * 4.0;
+        narniaBox(ro, rd, float3(x - .67, 1.32, 20.4), float3(x + .67, 1.58, 21.7), 3, h);
+        narniaCylinder(ro, rd, float3(x, 1.57, 21.05), float3(x, 1.83, 21.05), .58, .51, 3, h);
+        narniaCylinder(ro, rd, float3(x, 1.80, 21.05), float3(x, 7.88, 21.05), .46, .365, 2, h);
+        narniaCylinder(ro, rd, float3(x, 7.87, 21.05), float3(x, 8.12, 21.05), .41, .60, 3, h);
+        narniaBox(ro, rd, float3(x - .67, 8.10, 20.38), float3(x + .67, 8.33, 21.72), 3, h);
+        // Small volutes give the capitals their film-set Corinthian outline.
+        for (uint side = 0; side < 2; ++side) {
+            float offset = side == 0 ? -.40 : .40;
+            narniaOrb(ro, rd, float3(x + offset, 7.97, 20.77), float3(.17,.14,.20), 3, h);
+        }
+    }
+    narniaBox(ro, rd, float3(-8.2, 8.32, 19.96), float3(8.2, 9.13, 25.5), 3, h);
+    narniaBox(ro, rd, float3(-8.4, 9.12, 19.77), float3(8.4, 9.35, 25.7), 3, h);
+    narniaTriangle(ro, rd, float3(-8.4, 9.35, 19.77), float3(8.4, 9.35, 19.77), float3(0, 12.38, 19.77), 52, h);
+    // The 1985 film facade has its clock IN the brick tympanum, not on a
+    // freestanding cupola. Light stone raking cornices frame both roof slopes.
+    for (uint side = 0; side < 2; ++side) {
+        float x = side == 0 ? -8.55 : 8.55;
+        float3 a = float3(x, 9.38, 19.62), b = float3(0, 12.43, 19.62);
+        narniaCylinder(ro, rd, a, b, .16, .16, 3, h);
+        narniaQuad(ro, rd, a + float3(0,0,.12), b + float3(0,0,.12),
+                    b + float3(0,0,9.2), a + float3(0,0,9.2), 7, h);
+    }
+    narniaCylinder(ro, rd, float3(0, 10.71, 19.74), float3(0, 10.71, 19.61), 1.20, 1.20, 3, h);
+    narniaCylinder(ro, rd, float3(0, 10.71, 19.60), float3(0, 10.71, 19.57), 1.04, 1.04, 6, h);
+    // Tall recessed entrance below the shadow of the portico.
+    narniaBox(ro, rd, float3(-1.25, 1.35, 23.93), float3(1.25, 5.75, 24.02), 4, h);
+    narniaBox(ro, rd, float3(-.055, 1.35, 23.89), float3(.055, 5.75, 24.03), 3, h);
+}
+
+static void btfShop(float3 ro, float3 rd, uint id, thread NarniaHit &h) {
+    float seed = float(id);
+    float3 lo, hi;
+    bool side = id >= 6;
+    if (!side) {
+        float x = id < 3 ? -28.8 + float(id) * 6.0 : 17.0 + float(id - 3) * 6.0;
+        lo = float3(x - 2.9, 0, 23.7 + 1.4 * hash11(seed));
+        hi = float3(x + 2.9, 7.0 + 3.2 * hash11(seed + 3.1), 34.5);
+    } else {
+        uint k = (id - 6) % 5;
+        bool left = id < 11;
+        lo = float3(left ? -28.0 : 22.0, 0, -13.0 + float(k) * 7.2);
+        hi = float3(left ? -22.0 : 28.0, 6.6 + 3.4 * hash11(seed + 3.1), lo.z + 7.0);
+    }
+    if (!narniaBounds(ro, rd, lo - .3, hi + float3(.3, .8, .3), h.distance)) return;
+    narniaBox(ro, rd, lo, hi, 100 + id, h);
+    narniaBox(ro, rd, float3(lo.x - .13, hi.y - .38, lo.z - .14),
+              float3(hi.x + .13, hi.y - .16, hi.z + .14), 3, h);
+    narniaBox(ro, rd, float3(lo.x - .22, hi.y - .1, lo.z - .23),
+              float3(hi.x + .22, hi.y + .16, hi.z + .23), 3, h);
+    narniaBox(ro, rd, float3(lo.x, hi.y + .16, lo.z), float3(hi.x, hi.y + .56, hi.z), 100 + id, h);
+    // Masonry shopfront piers and a period painted fascia sit proud of glass.
+    if (!side) {
+        narniaBox(ro, rd, float3(lo.x, 2.90, lo.z - .16), float3(hi.x, 3.65, lo.z + .01), 130 + id, h);
+        for (uint k = 0; k < 4; ++k) {
+            float x = mix(lo.x, hi.x, float(k) / 3.0);
+            narniaBox(ro, rd, float3(x - .12, .12, lo.z - .10), float3(x + .12, 2.90, lo.z + .05), 3, h);
+        }
+        narniaBox(ro, rd, float3(lo.x - .04, -.02, lo.z - .9), float3(hi.x + .04, .18, lo.z + .2), 3, h);
+    } else {
+        float x = id < 11 ? hi.x + .08 : lo.x - .08;
+        narniaBox(ro, rd, float3(x - .10, 2.90, lo.z), float3(x + .10, 3.65, hi.z), 130 + id, h);
+        narniaBox(ro, rd, float3(lo.x - .8, -.02, lo.z), float3(hi.x + .8, .18, hi.z), 3, h);
+    }
+}
+
+static float3 btfLampPosition(uint id) {
+    float x = (id & 1u) == 0 ? -16.9 : 16.9;
+    return float3(x, 4.8, -6.0 + float(id / 2) * 12.2);
+}
+
+static void btfStreet(float3 ro, float3 rd, thread NarniaHit &h) {
+    btfCourthouse(ro, rd, h);
+    for (uint id = 0; id < 16; ++id) btfShop(ro, rd, id, h);
+    // The landscaped square has a raised perimeter; the foreground is the road.
+    narniaBox(ro, rd, float3(-12.7, -.1, 6.0), float3(12.7, .18, 15.3), 3, h);
+    narniaBox(ro, rd, float3(-12.45, .18, 6.23), float3(12.45, .21, 15.07), 49, h);
+    narniaBox(ro, rd, float3(-1.1, .215, 6.0), float3(1.1, .24, 15.5), 3, h);
+    // A small original civic memorial, rather than a claim to reproduce a
+    // particular surveyed statue on the backlot.
+    narniaBox(ro, rd, float3(-.9, .23, 10.1), float3(.9, .46, 11.9), 3, h);
+    narniaBox(ro, rd, float3(-.5, .46, 10.5), float3(.5, 1.65, 11.5), 2, h);
+    narniaBox(ro, rd, float3(-.66, 1.65, 10.34), float3(.66, 1.82, 11.66), 3, h);
+    narniaOrb(ro, rd, float3(0, 2.09, 11), float3(.37, .37, .23), 55, h);
+    narniaOrb(ro, rd, float3(0, 2.25, 11), float3(.52, .17, .25), 55, h);
+    narniaCylinder(ro, rd, float3(0,2.37,11),float3(0,2.58,11),.12,.105,55,h);
+    narniaOrb(ro, rd, float3(0,2.75,11),float3(.19,.25,.20),55,h);
+    narniaOrb(ro, rd, float3(0,2.74,10.81),float3(.055,.065,.085),55,h);
+    narniaBox(ro, rd, float3(-.27,.90,10.48),float3(.27,1.26,10.493),55,h);
+    for (uint id = 0; id < 6; ++id) {
+        float3 p = btfLampPosition(id);
+        if (!narniaBounds(ro, rd, p - float3(.6, 4.8, .6), p + float3(.6, .5, .6), h.distance)) continue;
+        narniaCylinder(ro, rd, p - float3(0, 4.8, 0), p - float3(0, .25, 0), .10, .055, 7, h);
+        narniaCylinder(ro, rd, p - float3(0, 4.8, 0), p - float3(0, 4.36, 0), .21, .14, 7, h);
+        narniaOrb(ro, rd, p, float3(.26, .34, .26), 32, h);
+        narniaCylinder(ro, rd, p + float3(0, .28, 0), p + float3(0, .41, 0), .13, .015, 7, h);
+    }
+    // The overhead lightning cable runs from the clock to the road.
+    narniaCylinder(ro, rd, float3(0, 10.8, 19.4), float3(13.2, 6.1, 3.0), .022, .022, 7, h);
+    narniaCylinder(ro, rd, float3(13.2, 0, 3.0), float3(13.2, 6.8, 3.0), .12, .08, 7, h);
+}
+
+static void btfCar(float3 worldRo, float3 worldRd, float x, thread NarniaHit &worldHit) {
+    // Local z points aft; this rotation places the nose toward the right of
+    // the square. The closed gull-wing doors retain their characteristic seam.
+    float3 center = float3(x, 0, -.5);
+    float3 r = worldRo - center;
+    float3 ro = float3(r.z, r.y, -r.x), rd = float3(worldRd.z, worldRd.y, -worldRd.x);
+    if (!narniaBounds(ro, rd, float3(-1.12, .05, -2.4), float3(1.12, 2.7, 2.55), worldHit.distance)) return;
+    NarniaHit h = {worldHit.distance, float3(0), float3(0), 0};
+    narniaBox(ro, rd, float3(-.88, .28, -2.02), float3(.88, .53, 2.05), 47, h);
+    // Flat low hood rising into the windscreen, faceted stainless side panels.
+    narniaQuad(ro, rd, float3(-.89, .58, -2.13), float3(.89, .58, -2.13),
+                float3(.89, .85, -.65), float3(-.89, .85, -.65), 43, h);
+    narniaQuad(ro, rd, float3(-.89, .58, -2.13), float3(-.89, .85, -.65),
+                float3(-.89, .88, 1.93), float3(-.89, .41, 1.98), 43, h);
+    narniaQuad(ro, rd, float3(.89, .58, -2.13), float3(.89, .41, 1.98),
+                float3(.89, .88, 1.93), float3(.89, .85, -.65), 43, h);
+    narniaBox(ro, rd, float3(-.91, .39, -2.18), float3(.91, .58, -2.06), 47, h);
+    narniaBox(ro, rd, float3(-.91, .40, 1.90), float3(.91, .65, 2.10), 47, h);
+    // Slanted windshield, low roof, triangular rear quarter windows.
+    narniaQuad(ro, rd, float3(-.80, .85, -.67), float3(.80, .85, -.67),
+                float3(.70, 1.28, .05), float3(-.70, 1.28, .05), 41, h);
+    narniaBox(ro, rd, float3(-.73, 1.27, .04), float3(.73, 1.32, .90), 43, h);
+    narniaQuad(ro, rd, float3(-.89, .86, -.62), float3(-.70, 1.27, .08),
+                float3(-.72, 1.27, .92), float3(-.89, .88, 1.30), 41, h);
+    narniaQuad(ro, rd, float3(.89, .86, -.62), float3(.89, .88, 1.30),
+                float3(.72, 1.27, .92), float3(.70, 1.27, .08), 41, h);
+    narniaQuad(ro, rd, float3(-.72, 1.28, .92), float3(.72, 1.28, .92),
+                float3(.88, .88, 1.57), float3(-.88, .88, 1.57), 47, h);
+    for (uint side = 0; side < 2; ++side) {
+        float a = side == 0 ? -1.0 : 1.0;
+        narniaCylinder(ro, rd, float3(a * .895, .86, -.65), float3(a * .707, 1.29, .055), .032, .025, 43, h);
+        narniaCylinder(ro, rd, float3(a * .895, .88, 1.30), float3(a * .725, 1.29, .92), .038, .027, 43, h);
+        narniaBox(ro, rd, float3(a * .90 - .02, .59, -.96), float3(a * .90 + .02, .67, 1.55), 47, h);
+        narniaBox(ro, rd, float3(a * .90 - .023, .72, .40), float3(a * .90 + .023, .76, .65), 47, h);
+        // Exterior time-circuit coils trace the fenders and rear quarter.
+        narniaCylinder(ro, rd, float3(a * .96, .77, .85), float3(a * 1.0, .81, 1.91), .027, .027, 48, h);
+        narniaCylinder(ro, rd, float3(a * 1.0, .81, 1.91), float3(a * .79, 1.16, 2.16), .028, .028, 48, h);
+        for (uint wheel = 0; wheel < 2; ++wheel) {
+            float z = wheel == 0 ? -1.30 : 1.30;
+            narniaCylinder(ro, rd, float3(a * .79, .36, z), float3(a * 1.005, .36, z), .355, .355, 42, h);
+            narniaCylinder(ro, rd, float3(a * 1.006, .36, z), float3(a * 1.016, .36, z), .225, .225, 40, h);
+            narniaCylinder(ro, rd, float3(a * 1.018, .36, z), float3(a * 1.023, .36, z), .078, .078, 47, h);
+        }
+        // Paired rectangular headlights, amber corner indicators and red rear.
+        for (uint light = 0; light < 2; ++light) {
+            float xx = a * (.42 + float(light) * .27);
+            narniaBox(ro, rd, float3(xx - .115, .433, -2.188), float3(xx + .115, .548, -2.176), 44, h);
+        }
+        narniaBox(ro, rd, float3(a * .70 - .17, .65, 2.08), float3(a * .70 + .17, .78, 2.13), 45, h);
+        // Two black rear cooling towers, raked back rather than a flying kit.
+        narniaBox(ro, rd, float3(a * .57 - .19, .88, 1.60), float3(a * .57 + .19, 1.23, 2.15), 47, h);
+        narniaQuad(ro, rd, float3(a*.57-.23,1.24,2.22),float3(a*.57+.23,1.24,2.22),
+                    float3(a*.57+.17,.91,2.10),float3(a*.57-.17,.91,2.10),47,h);
+        for (uint louvre = 0; louvre < 4; ++louvre) {
+            float y = .95 + float(louvre) * .073;
+            narniaBox(ro, rd, float3(a * .57 - .20, y, 2.15), float3(a * .57 + .20, y + .014, 2.22), 40, h);
+        }
+    }
+    // Rear reactor and improvised machine hardware, no sequel's Mr Fusion.
+    narniaCylinder(ro, rd, float3(0, .89, 1.80), float3(0, 1.14, 1.80), .27, .22, 40, h);
+    narniaBox(ro, rd, float3(-.22, .83, 2.12), float3(.22, 1.07, 2.43), 40, h);
+    narniaCylinder(ro, rd, float3(-.34, 1.03, 2.0), float3(.34, 1.03, 2.0), .035, .035, 48, h);
+    narniaCylinder(ro, rd, float3(-.25,.90,1.39),float3(-.25,1.10,1.39),.085,.085,45,h);
+    // Doc's long pickup hook rises from the rear deck for the clock cable.
+    narniaCylinder(ro,rd,float3(.10,1.04,1.90),float3(.10,2.50,2.30),.018,.018,40,h);
+    narniaCylinder(ro,rd,float3(.10,2.50,2.30),float3(.10,2.64,2.17),.018,.018,40,h);
+    if (h.distance < worldHit.distance) {
+        worldHit = {h.distance, worldRo + worldRd * h.distance,
+                    float3(-h.normal.z, h.normal.y, h.normal.x), h.material};
+    }
+}
+
+static float3 btfSky(float3 rd, float t, float flash) {
+    float horizon = pow(1.0 - saturate(rd.y), 3.0);
+    float3 col = mix(float3(.008, .017, .034), float3(.055, .079, .105), horizon);
+    float clouds = fbm(rd.xz / max(.16, rd.y + .34) * 2.4 + float2(t * .012, t * .002));
+    col *= .58 + .63 * clouds;
+    return col + float3(.19, .25, .36) * flash * (.35 + .65 * clouds);
+}
+
+static float btfRomanFace(float2 q) {
+    const uint4 marks[12] = {uint4(3,1,1,0),uint4(1,0,0,0),uint4(1,1,0,0),uint4(1,1,1,0),
+        uint4(1,2,0,0),uint4(2,0,0,0),uint4(2,1,0,0),uint4(2,1,1,0),uint4(2,1,1,1),
+        uint4(1,3,0,0),uint4(3,0,0,0),uint4(3,1,0,0)};
+    float distance = 10.0;
+    for (uint hour = 0; hour < 12; ++hour) {
+        float angle = float(hour) * .523598776;
+        float2 center = float2(sin(angle),cos(angle))*.81;
+        uint4 letters = marks[hour];
+        uint count = letters.w != 0 ? 4 : letters.z != 0 ? 3 : letters.y != 0 ? 2 : 1;
+        float2 local = q-center;
+        if (any(abs(local)>float2(.16,.10))) continue;
+        for (uint c = 0; c < count; ++c) {
+            float2 glyph = local-float2((float(c)-float(count-1)*.5)*.068,0);
+            uint letter = letters[c];
+            if (letter == 1) distance = min(distance,narniaSegment(glyph,float2(0,-.067),float2(0,.067)));
+            else {
+                distance = min(distance,narniaSegment(glyph,float2(-.026,.067),float2(letter==2?0.0:.026,-.067)));
+                distance = min(distance,narniaSegment(glyph,float2(.026,.067),float2(letter==2?0.0:-.026,-.067)));
+            }
+        }
+    }
+    return 1.0-smoothstep(.009,.017,distance);
+}
+
+static float3 btfSurface(NarniaHit h, float3 rd, float t, float s, float flash,
+                         texture2d<float> materials, sampler matSampler) {
+    float3 p = h.point, n = h.normal;
+    float2 plane = abs(n.y) > .6 ? p.xz : abs(n.x) > .6 ? p.zy : p.xy;
+    float lod = clamp(log2(max(.001, h.distance * .025)), 0.0, 5.0);
+    float2 uv = fract(plane * .31) * .48 + float2(.51, .01);
+    float3 sample = materials.sample(matSampler, uv, level(lod)).rgb;
+    float grain = dot(sample, float3(.25, .5, .25));
+    float3 albedo = float3(.46, .40, .30) * (.82 + .5 * grain);
+    float roughness = .65, emission = 0.0;
+    float3 emitColor = float3(1, .52, .20);
+    if (h.material == 3) albedo = float3(.59, .55, .44) * (.85 + .35 * grain);
+    if (h.material == 7) albedo = float3(.035, .049, .06) * (.65 + grain);
+    if (h.material == 49) albedo = float3(.028, .072, .043) * (.6 + grain);
+    if (h.material == 4) albedo = float3(.021, .027, .033);
+    if (h.material == 2 || h.material == 3 || h.material == 52) {
+        float2 brick = plane / (h.material == 52 ? float2(.63,.26) : float2(1.35,.51));
+        brick.x += fmod(floor(brick.y),2.0)*.5;
+        float2 local = fract(brick);
+        float mortar = 1.0-smoothstep(.014,.037,min(min(local.x,1-local.x),min(local.y,1-local.y)));
+        if (h.material == 52) albedo = float3(.31,.13,.075) * (.7+.5*grain);
+        albedo = mix(albedo,albedo*.52,mortar);
+        if (h.material == 2 && abs(n.y)<.2) {
+            // Subtle longitudinal column fluting modulates the reflected key.
+            float flutes = .94+.06*cos(atan2(n.x,n.z)*20.0);
+            albedo *= flutes;
+        }
+    }
+    if (h.material == 54) {
+        albedo=float3(.014,.026,.036);
+        emission=.055; emitColor=float3(.73,.44,.18);
+    }
+    if (h.material == 55) { albedo=float3(.075,.085,.066)*(.7+.5*grain); roughness=.32; }
+    if (h.material == 2 && n.z < -.7 && abs(p.z - 24.0) < .1) {
+        float x = abs(p.x);
+        float wx = abs(fract((x - 1.65) / 3.0) - .5);
+        float wy = abs(p.y - 5.15);
+        if (x > 7.7 && wx < .185 && wy < 1.45) {
+            albedo = float3(.025, .034, .045);
+            float panes = step(.028, abs(fract((x - 1.65) / 3.0) - .5)) * step(.035, abs(fract((p.y - 3.7) * 1.05) - .5));
+            emission = panes * .11;
+        }
+    }
+    if (h.material == 6) {
+        float2 q = (p.xy - float2(0, 10.71)) / 1.04;
+        q.x = -q.x; // face points toward -Z; positive screen x is negative world x
+        float ticks = btfRomanFace(q);
+        float minuteAngle = 4.0 / 60.0 * 6.2831853;
+        float hourAngle = (10.0 + 4.0 / 60.0) / 12.0 * 6.2831853;
+        float minute = narniaSegment(q, float2(0), float2(sin(minuteAngle), cos(minuteAngle)) * .80);
+        float hour = narniaSegment(q, float2(0), float2(sin(hourAngle), cos(hourAngle)) * .58);
+        float ink = max(ticks, 1.0 - smoothstep(.027, .043, min(minute, hour)));
+        albedo = mix(float3(.68, .62, .46), float3(.026, .032, .034), ink);
+        emission = (1.0 - ink) * .16;
+        emitColor = float3(.93, .75, .43);
+    }
+    if (h.material >= 100 && h.material < 116) {
+        float id = float(h.material - 100);
+        float3 base = mix(float3(.26, .105, .058), float3(.33, .32, .22), hash11(id + 6.0));
+        if (h.material == 101) base = float3(.065, .30, .29); // turquoise malt-shop frontage
+        albedo = base * (.70 + .6 * grain);
+        float2 face = abs(n.x) > .7 ? p.zy : p.xy;
+        float2 cell = fract(face / float2(1.9, 2.6));
+        bool front = (h.material < 106 && n.z < -.8) || (h.material >= 106 && abs(n.x) > .8);
+        if (front && p.y > 3.95 && p.y < 8.8 && cell.x > .22 && cell.x < .78 && cell.y > .22 && cell.y < .86) {
+            float frame = min(min(cell.x - .22, .78 - cell.x), min(cell.y - .22, .86 - cell.y));
+            albedo = frame > .035 ? float3(.018, .029, .045) : float3(.25, .23, .18);
+            float lit = step(.33, hash21(floor(face / float2(1.9, 2.6)) + id * 11.7));
+            if (frame > .035) emission = lit * .13;
+        }
+        if (front && p.y > .35 && p.y < 2.88) {
+            float mullion = smoothstep(.025, .055, abs(fract(face.x / 1.7) - .5));
+            albedo = float3(.022, .042, .049);
+            emission = mullion * (.13 + .09 * hash11(id));
+            emitColor = mix(float3(1.0, .56, .22), float3(.22, .71, .79), step(.7, hash11(id + 2.0)));
+        }
+    }
+    if (h.material >= 130 && h.material < 146) {
+        float id = float(h.material - 130);
+        albedo = mix(float3(.045, .12, .11), float3(.19, .045, .027), hash11(id + 1.7));
+        // Restrained painted gold strokes imply period lettering without
+        // asserting copied sign artwork or unreadable generated words.
+        float x = abs(n.x) > .6 ? p.z : p.x;
+        float line = smoothstep(.08, .03, abs(p.y - 3.23));
+        float glyph = step(.32, fract(x * 2.7)) * step(.15, fract(x * .45));
+        albedo += float3(.35, .26, .10) * line * glyph;
+    }
+    if (h.material >= 40 && h.material <= 48) {
+        albedo = float3(.28, .33, .36); roughness = .25;
+        if (h.material == 43) {
+            float brushing = .91 + .09 * sin(p.y * 1800.0 + p.z * 9.0);
+            albedo = float3(.48, .53, .56) * brushing;
+        }
+        if (h.material == 41) { albedo = float3(.013, .035, .05); roughness = .08; }
+        if (h.material == 42 || h.material == 47) { albedo = float3(.014, .018, .022); roughness = .65; }
+        if (h.material == 40) {
+            float radial = sin(atan2(p.y - .36, p.z - (p.z < 0 ? -1.3 : 1.3)) * 20.0);
+            albedo *= .55 + .35 * smoothstep(-.4, .4, radial);
+        }
+        if (h.material == 44) { albedo = float3(.7); emitColor = float3(.75, .87, 1); emission = 2.0; }
+        if (h.material == 45) { albedo = float3(.12, .003, .001); emitColor = float3(1, .035, .008); emission = .8; }
+        if (h.material == 48) {
+            albedo = float3(.08, .11, .13); emitColor = float3(.08, .40, 1.0);
+            emission = smoothstep(47.0, 54.5, s) * .8;
+        }
+    }
+    if (h.material == 32) { albedo = float3(.5, .28, .08); emitColor = float3(1, .53, .17); emission = 1.8; }
+    float3 keyDirection = normalize(float3(-.45, .75, -.40));
+    float key = max(0.0, dot(n, keyDirection));
+    float ambient = .16 + .17 * max(0.0, n.y) + .07 * max(0.0, -n.z);
+    float3 col = albedo * (float3(.17, .26, .42) * ambient + float3(.42, .51, .68) * key * .62);
+    if (p.z > 23.6 && p.z < 24.1 && abs(p.x) < 8.1 && p.y < 8.6)
+        col *= .40; // deep portico shadow behind the open column arcade
+    col += albedo * flash * float3(.55, .66, .88) * (.3 + .7 * key);
+    // The courthouse has a broad warm civic uplight, while street lighting
+    // falls off locally instead of painting every facade uniformly orange.
+    if (p.z > 18.0 && abs(p.x) < 13.5)
+        col += albedo * float3(.50, .31, .13) * .36 * exp(-max(0.0, p.y - 2.0) * .16) * max(.1, -n.z);
+    for (uint id = 0; id < 6; ++id) {
+        float3 delta = btfLampPosition(id) - p;
+        float d2 = dot(delta, delta);
+        float3 l = delta * rsqrt(max(.01, d2));
+        float energy = 13.0 / (1.0 + d2);
+        col += albedo * float3(1.0, .48, .16) * energy * max(0.0, dot(n, l));
+        float spec = pow(max(0.0, dot(n, normalize(l - rd))), mix(90.0, 12.0, roughness));
+        col += float3(.8, .49, .25) * energy * spec * (1.0 - roughness) * .7;
+    }
+    float fresnel = pow(1.0 - max(0.0, dot(n, -rd)), 4.0);
+    if (h.material >= 40 && h.material <= 48)
+        col += btfSky(reflect(rd, n), t, flash) * (1.1 + fresnel * 1.8) * (1.0 - roughness);
+    col += emitColor * emission;
+    float fog = 1.0 - exp(-max(0.0, h.distance - 20.0) * .006);
+    return mix(col, float3(.032, .049, .072), fog);
+}
+
+static float btfBolt(float2 q, float width) {
+    // An S-shaped main channel with asymmetric, smaller forks.
+    const float2 path[9] = {float2(0,0),float2(.11,.14),float2(.02,.28),float2(.20,.41),
+        float2(.08,.54),float2(-.08,.65),float2(-.01,.76),float2(-.14,.88),float2(-.10,1)};
+    float d = 10.0;
+    for (uint i = 0; i < 8; ++i) d = min(d, narniaSegment(q, path[i], path[i+1]));
+    d = min(d, narniaSegment(q, path[3], float2(.38,.60)));
+    d = min(d, narniaSegment(q, float2(.38,.60), float2(.30,.77)));
+    return exp(-d * d / (width * width)) + .13 * exp(-d * 13.0);
+}
+
+static float3 backToTheFutureScene(float2 p, float aspect, float t, constant NightUniforms &u,
+                                  texture2d<float> materials, sampler matSampler) {
+    float s = btfPhase(t), flash = btfFlash(s);
+    float3 ro, right, up, forward;
+    btfCamera(t, ro, right, up, forward);
+    float3 rd = normalize(forward * 1.23 + right * p.x + up * (p.y - .5));
+    NarniaHit h = {500.0, float3(0), float3(0), 0};
+    if (rd.y < -.0001) {
+        float d = -ro.y / rd.y;
+        if (d > .001 && d < h.distance) h = {d, ro + rd * d, float3(0,1,0), 1};
+    }
+    btfStreet(ro, rd, h);
+    float carX = btfCarX(s);
+    if (btfCarVisible(s)) btfCar(ro, rd, carX, h);
+    float3 col = btfSky(rd, t, flash);
+    if (h.material == 1) {
+        float3 point = h.point;
+        float noiseValue = noise(point.xz * 3.0);
+        float puddle = smoothstep(.48, .75, fbm(point.xz * .40));
+        float2 ripple = float2(sin(point.z * 31.0 + t * 1.7), cos(point.x * 27.0 - t * 2.3)) * .004;
+        float3 normal = normalize(float3(ripple.x,1,ripple.y));
+        float3 reflected = reflect(rd, normal);
+        float fresnel = .12 + .70 * pow(1.0 - max(.0, -rd.y), 4.0);
+        col = float3(.022, .033, .043) * (.78 + noiseValue * .35);
+        col += btfSky(reflected, t, flash) * (.35 + puddle * .55) * fresnel;
+        // Elongated reflection pools below the actual streetlamps.
+        for (uint id = 0; id < 6; ++id) {
+            float3 lamp = btfLampPosition(id);
+            float d = (-lamp.y - ro.y) / rd.y;
+            float3 mirrorPoint = ro + rd * d;
+            float2 q = (mirrorPoint.xz - lamp.xz) / float2(.45 + d * .012, .80 + d * .025);
+            float streak = exp(-dot(q,q) * 1.7) * (.35 + .65 * noise(point.xz * float2(2,15)));
+            col += float3(.85,.42,.12) * streak * fresnel;
+        }
+        // A soft, perspective-correct reflection of the real moving vehicle.
+        if (btfCarVisible(s)) {
+            NarniaHit mirrorHit = {500.0, float3(0), float3(0), 0};
+            btfCar(float3(ro.x,-ro.y,ro.z), float3(rd.x,-rd.y,rd.z), carX, mirrorHit);
+            if (mirrorHit.material != 0)
+                col = mix(col, btfSurface(mirrorHit, float3(rd.x,-rd.y,rd.z),t,s,flash,materials,matSampler), fresnel * .48);
+            // Headlight pools ahead of the low hood.
+            float dx = point.x - carX - 2.0;
+            float cone = smoothstep(0.0, 1.2, dx) * exp(-dx * .16) *
+                         exp(-pow((point.z + .5) / (1.0 + max(0.0,dx) * .10), 2.0) * 2.0);
+            col += float3(.25,.36,.50) * cone * .35;
+        }
+        // Two tire-width flame tracks persist after departure, then die down.
+        if (s > 54.5 && s < 72.0) {
+            float life = (1.0 - smoothstep(58.0,72.0,s)) * smoothstep(54.5,55.3,s);
+            float stripe = exp(-pow((abs(point.z + .5) - .78) / .13, 2.0));
+            float span = smoothstep(-5.0,-3.7,point.x) * (1.0 - smoothstep(8.0,9.0,point.x));
+            float flicker = .55 + .45 * noise(float2(point.x * 5.0,t * 9.0));
+            col += float3(.66,.16,.014) * stripe * span * life * flicker;
+            col += float3(.35,.08,.012) * exp(-pow((abs(point.z + .5) - .78) / .7, 2.0)) * span * life;
+        }
+        // Sparse road seams and the faded double center line are wet, subdued.
+        float seam = 1.0 - smoothstep(.012,.035,abs(fract(point.x * .08) - .5));
+        col *= 1.0 - seam * .12;
+        float line = (1.0 - smoothstep(.035,.055,abs(abs(point.z + 5.2) - .12))) *
+                     smoothstep(.1,.18,fract(point.x * .10));
+        col += float3(.11,.09,.036) * line * .35;
+        col = mix(col,float3(.035,.052,.073),1.0-exp(-max(0.0,h.distance-25.0)*.006));
+    } else if (h.material != 0) col = btfSurface(h, rd, t, s, flash, materials, matSampler);
+    // Warm atmospheric halos are depth-tested against the actual opaque town.
+    for (uint id = 0; id < 6; ++id) {
+        float3 delta = btfLampPosition(id) - ro;
+        float along = dot(delta,rd);
+        if (along > 0 && along < h.distance + .4) {
+            float angular = length(cross(normalize(delta),rd));
+            col += float3(.32,.15,.042) * exp(-angular * angular * 4300.0);
+        }
+    }
+    // The lightning channel is positioned above the tower in world space.
+    if (flash > .0001 && rd.z > .001) {
+        float d = (21.0 - ro.z) / rd.z;
+        float3 q = ro + rd * d;
+        float2 boltUV = float2((q.x - .95) / 10.0, (30.5 - q.y) / 18.2);
+        if (d > 0 && d < h.distance && boltUV.y > 0 && boltUV.y < 1.0)
+            col += float3(.55,.72,1.0) * btfBolt(boltUV,.008) * flash * 2.1;
+    }
+    // Electric arcs follow the car's projected outline immediately before the
+    // single departure, rather than strobing across the entire image.
+    if (s > 49.0 && s < 55.5) {
+        float3 car = float3(carX,.8,-.5), delta = car-ro;
+        float depth = dot(delta,forward);
+        float2 cp = float2(dot(delta,right),dot(delta,up)) * 1.23 / depth + float2(0,.5);
+        float2 q = (p-cp) * depth / 1.23;
+        float arcDistance=10.0;
+        for(uint k=0;k<11;++k) {
+            float a=float(k)/11.0,b=float(k+1)/11.0;
+            float2 qa=float2(mix(-2.0,2.0,a),.40+.25*sin(a*3.14159)+.15*hash11(float(k)+floor(t*15.0)));
+            float2 qb=float2(mix(-2.0,2.0,b),.40+.25*sin(b*3.14159)+.15*hash11(float(k+1)+floor(t*15.0)));
+            arcDistance=min(arcDistance,narniaSegment(q,qa,qb));
+        }
+        float gain=smoothstep(49.0,54.8,s)*(1.0-smoothstep(54.9,55.1,s));
+        float arc=exp(-arcDistance*arcDistance*3700.0);
+        col += float3(.22,.52,1.0)*arc*gain*.70;
+        col += float3(.018,.065,.18)*exp(-dot(q/float2(2.2,.8),q/float2(2.2,.8))*2.0)*gain;
+    }
+    // Volumetric-looking flame tips are generated at several fixed depth
+    // slices so they rise above the ground without a full-screen raymarch.
+    if (s > 54.8 && s < 70.0) {
+        float life = btfTrailGain(s);
+        for (uint lane = 0; lane < 2; ++lane) {
+            float z = -.5 + (lane == 0 ? -.78 : .78);
+            float d = (z-ro.z)/rd.z;
+            if (d <= 0 || d > h.distance+.04) continue;
+            float3 q = ro+rd*d;
+            float wind=.08*sin(q.y*11.0-t*4.0)+.06*sin(q.y*23.0+t*2.1);
+            float2 turbulent=float2((q.x+wind)*7.0,q.y*11.0-t*6.7+float(lane)*9.0);
+            float churn=noise(turbulent)+.5*noise(turbulent*2.13+5.0);
+            float tip=(.13+.30*noise(float2(q.x*3.7,t*3.1+float(lane)*17.0))+
+                       .14*noise(float2(q.x*13.0,t*7.7)))*life;
+            float edge=q.y-tip+(churn-.7)*.16;
+            float flame=smoothstep(.0,.035,q.y)*(1.0-smoothstep(-.045,.045,edge));
+            flame *= .45+.55*smoothstep(.15,1.15,churn);
+            float span=smoothstep(-4.4,-3.7,q.x)*(1.0-smoothstep(8.0,8.7,q.x));
+            float hot=pow(saturate(1.0-q.y/max(.01,tip)),1.6);
+            col += mix(float3(.85,.12,.008),float3(1.8,.62,.09),hot)*flame*span*life;
+            float smoke=exp(-pow((q.y-.75)/.5,2.0)) *
+                smoothstep(.65,1.25,noise(float2(q.x*3.0+sin(q.y*5.0-t),q.y*4.0-t*.8))+ 
+                                        noise(float2(q.x*6.1,q.y*7.0-t*1.3))*.5);
+            col=mix(col,float3(.10,.115,.125),smoke*span*life*.14);
+        }
+    }
+    // Independent near, middle and distant rain streaks with wind drift and
+    // exposure-dependent lengths. They remain short at the 60 fps setting.
+    for (uint layer = 0; layer < 3; ++layer) {
+        float scale = 145.0 + float(layer)*91.0;
+        float2 q = float2((p.x + p.y*.13) * scale, p.y * scale * .19);
+        q.y += t * (11.0 + float(layer)*7.0);
+        float2 cell = floor(q), local = fract(q);
+        float random = hash21(cell + float(layer)*27.3);
+        float density = mix(.06,.20,saturate(u.starDensity));
+        float center = .15+.7*hash21(cell+29.7);
+        float drop = step(random,density) * exp(-pow((local.x-center)/.060,2.0)) *
+                     smoothstep(.0,.13,local.y) * (1.0-smoothstep(.28,.73,local.y));
+        col += float3(.18,.27,.38) * drop * (.10 + float(layer)*.025);
+    }
+    return max(col,0.0);
+}
+#endif

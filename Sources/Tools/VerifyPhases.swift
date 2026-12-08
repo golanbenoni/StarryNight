@@ -312,6 +312,28 @@ enum VerifyPhases {
         check(Double(hullCounts["reestablished"] ?? 0) > Double(cruiseHull) * 0.35,
               "The vessel is visible again after the warp sequence")
 
+        var hillValleyReport: [[String: Any]] = []
+        var hillValleyImages: [String: PhaseImage] = [:]
+        let hillValleyPhases: [(String, Float)] = [("waiting", 12), ("accelerating", 52),
+                                             ("lightning", 55), ("after-flash", 56),
+                                             ("fire-trails", 61), ("quiet", 75),
+                                             ("loop-end", 95.98), ("loop-start", 96)]
+        for (name, time) in hillValleyPhases {
+            let image = try renderer.render(scene: NightScene.backToTheFuture.rawValue, time: time)
+            let file = "hill-valley-\(name).png"
+            try image.savePNG(to: options.output.appendingPathComponent(file))
+            hillValleyImages[name] = image
+            hillValleyReport.append(["phase": name, "sceneTimeSeconds": time,
+                                    "image": file, "statistics": image.statistics])
+        }
+        let flashLuma = hillValleyImages["lightning"]!.statistics["meanDisplayLuminance"] as! Double
+        let waitingLuma = hillValleyImages["waiting"]!.statistics["meanDisplayLuminance"] as! Double
+        let recoveredLuma = hillValleyImages["after-flash"]!.statistics["meanDisplayLuminance"] as! Double
+        check(flashLuma > waitingLuma * 1.1, "Hill Valley lightning visibly illuminates the town")
+        check(recoveredLuma < flashLuma * 0.9, "The lightning flash subsides within one second")
+        let hillValleySeam = hillValleyImages["loop-end"]!.meanChannelDifference(from: hillValleyImages["loop-start"]!)
+        check(hillValleySeam < 0.02, "Hill Valley resets its departure loop without a visible cut")
+
         var movieReport: [[String: Any]] = []
         if options.movies {
             let movieRenderer = try PhaseRenderer(graphics: graphics, width: 1920, height: 1080)
@@ -357,7 +379,9 @@ enum VerifyPhases {
             "roomProbes": roomReport,
             "nightRoomTransitions": ["offToOn": nightTransitions.on, "onToOff": nightTransitions.off],
             "halfSecondUnchangedRoomFraction": Double(shortHold.unchanged) / Double(totalRooms),
-            "starshipPhases": shipReport, "movies": movieReport, "checks": checks,
+            "starshipPhases": shipReport, "hillValleyPhases": hillValleyReport,
+            "hillValleyLoopMeanChannelDifference": hillValleySeam,
+            "movies": movieReport, "checks": checks,
             "failures": failures,
             "note": "Diagnostic room probes isolate actual state changes from sky and water. Image luminance uses encoded sRGB pixels. Hull counts are broad visual heuristics; inspect the phase images and movies. GPU timings are offscreen samples, not host presentation rates."]
         let reportURL = options.output.appendingPathComponent("phase-verification.json")

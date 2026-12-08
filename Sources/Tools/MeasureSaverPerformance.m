@@ -165,8 +165,13 @@ static BOOL writeReport(NSDictionary *report, NSString *path, NSError **error) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 3) {
-            fprintf(stderr, "Usage: MeasureSaverPerformance /path/Starry\\ Night.saver /path/report.json\n");
+        if (argc != 3 && argc != 4) {
+            fprintf(stderr, "Usage: MeasureSaverPerformance /path/Starry\\ Night.saver /path/report.json [seconds: 6...120]\n");
+            return 2;
+        }
+        double measurementSeconds = argc == 4 ? strtod(argv[3], NULL) : 6.0;
+        if (!isfinite(measurementSeconds) || measurementSeconds < 6 || measurementSeconds > 120) {
+            fprintf(stderr, "Measurement duration must be between 6 and 120 seconds.\n");
             return 2;
         }
         NSString *bundlePath = [[NSString stringWithUTF8String:argv[1]] stringByStandardizingPath];
@@ -219,14 +224,14 @@ int main(int argc, const char *argv[]) {
             // Configure these before a frame can reach a presentation callback.
             CFTimeInterval beganAt = CACurrentMediaTime();
             probe.measurementStart = beganAt + 2.0;
-            probe.measurementEnd = probe.measurementStart + 6.0;
+            probe.measurementEnd = probe.measurementStart + measurementSeconds;
             canvas.delegate = probe;
             [window orderFrontRegardless];
             [saver startAnimation];
             pumpUntil(probe.measurementEnd);
             [saver stopAnimation];
             // Allow already-committed drawables to deliver callbacks, retaining
-            // their original presentedTime for the six-second window filter.
+            // their original presentedTime for the measurement-window filter.
             pumpUntil(CACurrentMediaTime() + 0.35);
 
             NSMutableDictionary *report = [[probe measurements] mutableCopy];

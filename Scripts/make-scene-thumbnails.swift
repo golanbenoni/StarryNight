@@ -6,7 +6,7 @@ let args = CommandLine.arguments
 guard args.count == 3 else { fatalError("Pass the verified render directory and resource directory") }
 let source = URL(fileURLWithPath: args[1])
 let output = URL(fileURLWithPath: args[2])
-let names = ["alpine-lake", "desert-dunes", "moonlit-coast", "legacy-starry-night-mature", "starlight-city-night", "starship-tng", "pony-night-rain", "narnia-lantern-waste"]
+let names = ["alpine-lake", "desert-dunes", "moonlit-coast", "legacy-starry-night-mature", "starlight-city-night", "starship-tng", "pony-night-rain", "narnia-lantern-waste", "back-to-the-future"]
 let images = names.map { name -> NSImage in
     guard let image = NSImage(contentsOf: source.appendingPathComponent(name + ".png")) else { fatalError("Missing render: \(name)") }
     return image
