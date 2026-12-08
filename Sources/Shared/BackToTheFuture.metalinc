@@ -411,7 +411,10 @@ static float3 backToTheFutureScene(float2 p, float aspect, float t, constant Nig
     float s = btfPhase(t), flash = btfFlash(s);
     float3 ro, right, up, forward;
     btfCamera(t, ro, right, up, forward);
-    float3 rd = normalize(forward * 1.23 + right * p.x + up * (p.y - .5));
+    // Keep the full square and parked car in the companion's narrower preview.
+    // Wide displays preserve the original cinematic lens without a crop.
+    float focal = 1.23 * min(1.0, max(.2, aspect) / 1.6);
+    float3 rd = normalize(forward * focal + right * p.x + up * (p.y - .5));
     NarniaHit h = {500.0, float3(0), float3(0), 0};
     if (rd.y < -.0001) {
         float d = -ro.y / rd.y;
@@ -491,8 +494,8 @@ static float3 backToTheFutureScene(float2 p, float aspect, float t, constant Nig
     if (s > 49.0 && s < 55.5) {
         float3 car = float3(carX,.8,-.5), delta = car-ro;
         float depth = dot(delta,forward);
-        float2 cp = float2(dot(delta,right),dot(delta,up)) * 1.23 / depth + float2(0,.5);
-        float2 q = (p-cp) * depth / 1.23;
+        float2 cp = float2(dot(delta,right),dot(delta,up)) * focal / depth + float2(0,.5);
+        float2 q = (p-cp) * depth / focal;
         float arcDistance=10.0;
         for(uint k=0;k<11;++k) {
             float a=float(k)/11.0,b=float(k+1)/11.0;
