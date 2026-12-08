@@ -177,7 +177,10 @@ int main(int argc, const char *argv[]) {
         NSString *bundlePath = [[NSString stringWithUTF8String:argv[1]] stringByStandardizingPath];
         NSString *outputPath = [[NSString stringWithUTF8String:argv[2]] stringByStandardizingPath];
         [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        // A presentation probe must be allowed to display a real window.
+        // Prohibited is for background-only processes and cannot establish FPS.
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp finishLaunching];
         NSWindow *window = nil;
         ScreenSaverView *saver = nil;
         MTKView *canvas = nil;
@@ -227,6 +230,7 @@ int main(int argc, const char *argv[]) {
             probe.measurementEnd = probe.measurementStart + measurementSeconds;
             canvas.delegate = probe;
             [window orderFrontRegardless];
+            [NSApp activateIgnoringOtherApps:YES];
             [saver startAnimation];
             pumpUntil(probe.measurementEnd);
             [saver stopAnimation];
@@ -245,6 +249,12 @@ int main(int argc, const char *argv[]) {
             report[@"viewSizePoints"] = @{@"width": @(canvas.bounds.size.width), @"height": @(canvas.bounds.size.height)};
             report[@"backingScale"] = @(window.backingScaleFactor);
             report[@"displayMaximumFPS"] = @(screen.maximumFramesPerSecond);
+            report[@"windowVisible"] = @(window.visible);
+            report[@"windowOcclusionVisible"] = @((window.occlusionState & NSWindowOcclusionStateVisible) != 0);
+            report[@"windowOnActiveSpace"] = @(window.onActiveSpace);
+            CGDirectDisplayID displayID = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+            report[@"displayActive"] = @(CGDisplayIsActive(displayID));
+            report[@"displayAsleep"] = @(CGDisplayIsAsleep(displayID));
             report[@"device"] = canvas.device.name ?: NSNull.null;
             report[@"metalTimerPausedAfterStop"] = @(canvas.isPaused);
             report[@"timestamp"] = [[[NSISO8601DateFormatter alloc] init] stringFromDate:NSDate.date];
