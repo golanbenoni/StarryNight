@@ -120,6 +120,10 @@ __attribute__((noinline)) static float3 btfSurface(NarniaHit h, float3 rd, float
         }
     }
     if(m==7) { albedo=float3(.018,.024,.027)*(.8+.3*noise(plane*9)); roughness=.52; }
+    if(m==8) {
+        albedo=float3(.012,.017,.019);roughness=.57;
+        emitColor=float3(.46,.71,1.0);emission=btfCableEnergy(p,s)*2.4;
+    }
     if(m==49) { albedo=float3(.014,.032,.017)*(.7+.6*noise(plane*17)); roughness=.91; }
     if(m==4) {
         albedo=float3(.025,.018,.011)*(.7+.4*noise(plane*float2(12,2)));
@@ -195,7 +199,13 @@ __attribute__((noinline)) static float3 btfSurface(NarniaHit h, float3 rd, float
         if(m==42||m==62) { albedo=float3(.008,.010,.011);metal=0;roughness=.78; }
         if(m==47||m==67) { albedo=float3(.010,.014,.016);metal=.1;roughness=m==67?.64:.43; }
         if(m==63) { albedo=float3(.018,.022,.023);metal=0;roughness=.88; }
-        if(m==44) { albedo=float3(.56,.53,.43);metal=0;roughness=.19;emitColor=float3(1,.90,.69);emission=1.0; }
+        if(m==44) {
+            albedo=float3(.56,.53,.43);metal=0;roughness=.19;
+            // Fine sealed-beam glass ribs soften to their average at a distance.
+            float detail=1.0-smoothstep(.001,.006,footprint);
+            float ribs=.94+.06*cos(lp.x*1100.0)*cos(lp.y*850.0)*detail;
+            emitColor=float3(1,.87,.63);emission=ribs*(abs(lp.x)>.56?1.0:.88);
+        }
         if(m==45||m==64) { albedo=float3(.12,.003,.001);metal=.08;roughness=.21;emitColor=float3(1,.025,.005);emission=.27; }
         if(m==60) { albedo=float3(.25,.068,.004);metal=.1;roughness=.22;emitColor=float3(1,.22,.012);emission=.12; }
         if(m==65) {
@@ -217,6 +227,15 @@ __attribute__((noinline)) static float3 btfSurface(NarniaHit h, float3 rd, float
     }
     if(m==32) { albedo=float3(.42,.29,.13);emission=1.4;emitColor=float3(1,.61,.27);roughness=.25; }
 
+    if(m==2||m==3||m==52) {
+        // Exposed stone catches narrow wet highlights; masonry protected deep
+        // inside the portico keeps its softer, relatively dry surface.
+        float wet=saturate(.20+.37*noise(plane*.85)+.25*max(0.0,originalNormal.y));
+        if(p.z>23.55&&abs(p.x)<7.65&&p.y<8.6)wet*=.18;
+        albedo*=1.0-wet*.12;
+        roughness=mix(roughness,.34,wet*.70);
+    }
+
     if(!car&&p.z>23.55&&abs(p.x)<7.65&&p.y<8.6) ao*=.42;
     if(!car&&p.y<1.5) ao*=mix(.69,1.0,saturate(p.y/1.5));
     float nv=saturate(dot(n,v));
@@ -236,6 +255,19 @@ __attribute__((noinline)) static float3 btfSurface(NarniaHit h, float3 rd, float
         float3 l=delta/d;
         float attenuation=22.0/(1.0+d2);
         col+=btfDirect(albedo,metal,roughness,n,v,l,float3(1.0,.50,.19)*attenuation);
+    }
+    if(btfCarVisible(s)) {
+        float beam=btfHeadlightBeam(p,btfCarX(s));
+        if(beam>.001) {
+            float3 light=float3(btfCarX(s)+2.12,.455,-.5)-p;
+            col+=btfDirect(albedo,metal,roughness,n,v,normalize(light),float3(1.0,.84,.61)*beam*.8);
+        }
+    }
+    if(s>54.8&&s<70.0) {
+        float3 nearest=float3(clamp(p.x,-3.7,8.0),.16,-.5+(p.z<-.5?-.78:.78));
+        float3 delta=nearest-p;
+        float fire=btfTrailGain(s)*1.1/(1.0+dot(delta,delta)*1.7);
+        col+=btfDirect(albedo,metal,roughness,n,v,normalize(delta+float3(0,.01,0)),float3(1.0,.24,.025)*fire);
     }
     col+=albedo*flash*float3(.52,.66,.92)*(.25+.75*saturate(dot(n,key)));
     col+=emitColor*emission;

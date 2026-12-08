@@ -27,7 +27,11 @@ private struct PerformanceCase {
     let time: Float
     let width: Int
     let height: Int
-    var key: String { "scene\(scene)-t\(Int(time))-\(width)x\(height)" }
+    var key: String {
+        let stamp = time == floor(time) ? String(Int(time))
+            : String(format: "%.2f", time).replacingOccurrences(of: ".", with: "p")
+        return "scene\(scene)-t\(stamp)-\(width)x\(height)"
+    }
 }
 
 private final class PerformanceLibrary {
@@ -181,12 +185,12 @@ enum VerifyPerformance {
               [--scene-constant specializedScene] [--baseline-force-base] [--candidate-force-base]
             --narnia-only renders scene 7 at 0/60/180/300/900 seconds for every size.
             --bttf-only renders scene 8 through its drive, lightning and fire-trail phases.
-            In that mode, --candidate selects that library alone; otherwise --baseline
-            selects a single current library. One of those flags is required and must
-            name a library that supports the requested scene. No comparison to older scenes is made.
+            In that mode, explicitly passing BOTH libraries compares two versions
+            that support the scene; passing only one measures it independently.
+            Never use a baseline predating the requested scene.
             Resources default to ./Resources; --resources overrides this directory.
             Samples and warmups are clamped to at least 12 and 5. Capture saves only
-            native-size Pony camera 0/180/300 before/after PNGs. Reports save incrementally.
+            native-size Pony camera 0/180/300 and BTTF story-phase PNGs. Reports save incrementally.
             Force-base resolves optional function constants without defining a value.
             GPU timings are not measurements of live display frame pacing.
             """)
@@ -219,7 +223,7 @@ enum VerifyPerformance {
         var libraries: [PerformanceLibrary] = []
         // Older libraries render their fallback for new IDs. Do not label
         // that unrelated image as a baseline for a newly added renderer.
-        if !newSceneOnly || !args.contains("--candidate") {
+        if !newSceneOnly || !args.contains("--candidate") || args.contains("--baseline") {
             libraries.append(try PerformanceLibrary(label: "baseline", url: baselineURL,
                 device: device, forceBase: args.contains("--baseline-force-base"), sceneConstant: constant, resources: resources))
         }
@@ -228,7 +232,7 @@ enum VerifyPerformance {
                 device: device, forceBase: args.contains("--candidate-force-base"), sceneConstant: constant, resources: resources))
         }
         let scene = bttfOnly ? 8 : (narniaOnly ? 7 : 6)
-        let times: [Float] = bttfOnly ? [0, 12, 42, 52, 55, 56, 61, 67, 95, 900] : (narniaOnly ? [0, 60, 180, 300, 900] : [0, 60, 120, 180, 240, 300, 345])
+        let times: [Float] = bttfOnly ? [0, 12, 42, 52, 54.90, 54.97, 55, 55.08, 56, 61, 67, 95, 900] : (narniaOnly ? [0, 60, 180, 300, 900] : [0, 60, 120, 180, 240, 300, 345])
         var cases = sizes.flatMap { width, height in
             times.map { PerformanceCase(scene: scene, time: $0, width: width, height: height) }
         }
@@ -299,11 +303,16 @@ enum VerifyPerformance {
                 row["quality"] = ["identicalPixels": changed == 0, "maximumChannelError8Bit": maximum,
                     "meanAbsoluteChannelError8Bit": Double(total) / Double(item.width * item.height * 3),
                     "changedPixelFraction": Double(changed) / Double(item.width * item.height)]
-                if args.contains("--capture"), item.scene == 6, [Float(0), 180, 300].contains(item.time),
-                   item.width == sizes[0].0, item.height == sizes[0].1 {
+                if args.contains("--capture"),
+                   (item.scene == 6 && [Float(0), 180, 300].contains(item.time)
+                    && item.width == sizes[0].0 && item.height == sizes[0].1) || item.scene == 8 {
                     try png(before, item: item, url: output.appendingPathComponent("\(item.key)-before.png"))
                     try png(after, item: item, url: output.appendingPathComponent("\(item.key)-after.png"))
                 }
+            }
+            if libraries.count == 1, args.contains("--capture"), item.scene == 8 {
+                let frame = try libraries[0].render(item, pixels: true).pixels
+                try png(frame, item: item, url: output.appendingPathComponent("\(item.key)-\(libraries[0].label).png"))
             }
             rows.append(row)
             report["cases"] = rows

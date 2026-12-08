@@ -54,6 +54,22 @@ enum NightMetalError: LocalizedError {
 
 /// Shared by the live view and the deterministic image/performance checks.
 final class NightGraphics {
+    private static var liveGraphics: [UInt64: NightGraphics] = [:]
+    private static let liveGraphicsLock = NSLock()
+
+    /// Textures and pipelines are immutable and reusable by every display on a GPU.
+    static func shared(for screen: NSScreen?) throws -> NightGraphics {
+        let preferred = screen.flatMap { NightDisplayTopology.displayID(for: $0) }
+            .flatMap { CGDirectDisplayCopyCurrentMetalDevice($0) } ?? MTLCreateSystemDefaultDevice()
+        guard let preferred else { throw NightMetalError.unavailable }
+        liveGraphicsLock.lock()
+        defer { liveGraphicsLock.unlock() }
+        if let existing = liveGraphics[preferred.registryID] { return existing }
+        let created = try NightGraphics(device: preferred)
+        liveGraphics[preferred.registryID] = created
+        return created
+    }
+
     let device: MTLDevice
     let queue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
@@ -73,8 +89,8 @@ final class NightGraphics {
     init(bundle: Bundle = Bundle(for: NightMetalView.self), libraryURL: URL? = nil,
          fragmentName: String = "nightFragment", registryURL: URL? = nil,
          ponySignURL: URL? = nil, ponyMaterialsURL: URL? = nil, narniaTreesURL: URL? = nil,
-         hillValleyMaterialsURL: URL? = nil) throws {
-        guard let device = MTLCreateSystemDefaultDevice(),
+         hillValleyMaterialsURL: URL? = nil, device requestedDevice: MTLDevice? = nil) throws {
+        guard let device = requestedDevice ?? MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else { throw NightMetalError.unavailable }
         self.device = device
         self.queue = queue
@@ -239,6 +255,8 @@ final class NightMetalView: NSView {
     private let isSmallPreview: Bool
     private let isScreenSaverPresentation: Bool
     private var wantsAnimation = true
+    private var screenObservers: [NSObjectProtocol] = []
+    private let initialScreen: NSScreen?
     var fullScreenPreview = false {
         didSet {
             guard oldValue != fullScreenPreview else { return }
@@ -263,9 +281,10 @@ final class NightMetalView: NSView {
         }
     }
 
-    init(frame: NSRect, preview: Bool = false, screenSaver: Bool = false) {
+    init(frame: NSRect, preview: Bool = false, screenSaver: Bool = false, screen: NSScreen? = nil) {
         isSmallPreview = preview
         isScreenSaverPresentation = screenSaver
+        initialScreen = screen
         super.init(frame: frame)
         setup()
     }
@@ -273,6 +292,7 @@ final class NightMetalView: NSView {
     required init?(coder: NSCoder) {
         isSmallPreview = false
         isScreenSaverPresentation = false
+        initialScreen = nil
         super.init(coder: coder)
         setup()
     }
@@ -283,7 +303,7 @@ final class NightMetalView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
         do {
-            let graphics = try NightGraphics()
+            let graphics = try NightGraphics.shared(for: window?.screen ?? initialScreen)
             let canvas = MTKView(frame: bounds, device: graphics.device)
             canvas.autoresizingMask = [.width, .height]
             canvas.colorPixelFormat = .bgra8Unorm_srgb
@@ -340,6 +360,19 @@ final class NightMetalView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        screenObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        screenObservers = []
+        if let window {
+            for name in [NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification] {
+                screenObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.updateDisplay()
+                })
+            }
+            screenObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.updateDisplay()
+            })
+        }
+        updateDisplay()
         updateDrawableSize()
         updateInformationTimer()
         metalView?.isPaused = !wantsAnimation || window == nil
@@ -354,12 +387,44 @@ final class NightMetalView: NSView {
     private func updateDrawableSize() {
         guard let metalView else { return }
         updateFramePacing()
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let width = max(1, (bounds.width * scale).rounded())
-        let height = max(1, (bounds.height * scale).rounded())
-        let size = CGSize(width: width, height: height)
+        let scale = window?.backingScaleFactor ?? initialScreen?.backingScaleFactor ?? 1
+        let backing = window == nil ? NightDisplayTopology.drawableSize(points: bounds.size, scale: scale) : convertToBacking(bounds).size
+        let size = NightDisplayTopology.drawableSize(points: backing, scale: 1)
         if metalView.drawableSize != size { metalView.drawableSize = size }
         metalView.layer?.contentsScale = scale
+    }
+
+    private func updateDisplay() {
+        guard let metalView, let renderer else { return }
+        do {
+            let graphics = try NightGraphics.shared(for: window?.screen ?? initialScreen)
+            if metalView.device?.registryID != graphics.device.registryID {
+                metalView.isPaused = true
+                metalView.releaseDrawables()
+                metalView.device = graphics.device
+                renderer.graphics = graphics
+                metalView.isPaused = !wantsAnimation || window == nil
+            }
+        } catch { NSLog("Starry Night display change: %@", error.localizedDescription) }
+        updateDrawableSize()
+    }
+
+    /// One epoch aligns automatic scene choreography across all display instances.
+    func synchronizePresentation(at epoch: TimeInterval) {
+        renderer?.synchronizePresentation(at: epoch)
+    }
+
+    /// Local verification metadata; no weather, location or calendar content.
+    @objc var displayDiagnostics: NSDictionary {
+        ["displayID": window?.screen.flatMap { NightDisplayTopology.displayID(for: $0) } ?? 0,
+         "drawableWidth": metalView?.drawableSize.width ?? 0,
+         "drawableHeight": metalView?.drawableSize.height ?? 0,
+         "deviceRegistryID": metalView?.device?.registryID ?? 0,
+         "sessionEpoch": renderer?.presentationEpoch ?? 0,
+         "animationTime": renderer?.animationTime ?? 0,
+         "displayCareTime": renderer?.careTime ?? 0,
+         "scene": preferences.scene,
+         "paused": metalView?.isPaused ?? true]
     }
 
     /// Modern legacy hosts can report isPreview=true for the actual saver.
@@ -381,7 +446,6 @@ final class NightMetalView: NSView {
     }
 
     func startAnimating() {
-        if !wantsAnimation && isScreenSaverPresentation { renderer?.resetDisplayCareClock() }
         wantsAnimation = true
         renderer?.setAnimating(true)
         metalView?.isPaused = false
@@ -407,7 +471,10 @@ final class NightMetalView: NSView {
         metalView?.draw()
     }
 
-    deinit { informationTimer?.invalidate() }
+    deinit {
+        informationTimer?.invalidate()
+        screenObservers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
 
     private func updateInformationTimer() {
         guard wantsAnimation, window != nil,
@@ -461,9 +528,10 @@ final class NightMetalView: NSView {
 }
 
 private final class NightViewRenderer: NSObject, MTKViewDelegate {
-    let graphics: NightGraphics
+    var graphics: NightGraphics
     var preferences: NightPreferences
-    private let startedAt = CACurrentMediaTime()
+    private var startedAt = CACurrentMediaTime()
+    private var synchronizedEpoch: TimeInterval?
     private var cityTimeShift: Float = 0
     private var starshipTimeShift: Float = 0
     private var displayCareClock = NightDisplayCareClock()
@@ -492,6 +560,17 @@ private final class NightViewRenderer: NSObject, MTKViewDelegate {
         publishInformationPresentation()
     }
 
+    func synchronizePresentation(at epoch: TimeInterval) {
+        guard epoch.isFinite, epoch <= CACurrentMediaTime(), synchronizedEpoch != epoch else { return }
+        synchronizedEpoch = epoch
+        startedAt = epoch
+        cityTimeShift = 0
+        starshipTimeShift = 0
+        displayCareClock.reset(at: epoch, running: true)
+        if !isAnimating { displayCareClock.pause(at: CACurrentMediaTime()) }
+        publishInformationPresentation()
+    }
+
     func publishInformationPresentation() {
         informationPresentation?(displayCareClock.elapsed(at: CACurrentMediaTime()), displayCareContext)
     }
@@ -506,6 +585,9 @@ private final class NightViewRenderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     private var elapsed: Float { Float(CACurrentMediaTime() - startedAt) + 12 }
+    var presentationEpoch: TimeInterval { synchronizedEpoch ?? startedAt }
+    var animationTime: Float { elapsed }
+    var careTime: Float { displayCareClock.elapsed(at: CACurrentMediaTime()) }
 
     func restartStarshipCruise() {
         let speed = max(0.1, min(3, preferences.speed))

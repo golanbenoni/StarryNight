@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 @main
 enum StarryNightMain {
@@ -16,6 +17,16 @@ enum StarryNightMain {
 private final class NightWindow: NSWindow {
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, styleMask.contains(.fullScreen) { toggleFullScreen(nil); return }
+        super.keyDown(with: event)
+    }
+}
+
+private final class NightDisplayWindow: NSWindow {
+    var onEscape: (() -> Void)?
+    var displayID: CGDirectDisplayID?
+    override var canBecomeKey: Bool { true }
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { onEscape?(); return }
         super.keyDown(with: event)
     }
 }
@@ -39,6 +50,11 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
     private var applyOnly = false
     private var didFinishLaunching = false
     private var pendingConnection: String?
+    private var displayWindows: [NightDisplayWindow] = []
+    private var displayViews: [NightMetalView] = []
+    private var allDisplaysEpoch: TimeInterval?
+    private var previousPresentationOptions: NSApplication.PresentationOptions = []
+    private var screenObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         didFinishLaunching = true
@@ -84,6 +100,8 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         window.collectionBehavior = [.fullScreenPrimary]
         window.delegate = self
         makeContent()
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.rebuildDisplayWindows() }
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -93,7 +111,8 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         updateInformationStatus()
         drainPendingConnection()
         DispatchQueue.main.async { [weak self] in self?.updatePreviewAnimation() }
-        if CommandLine.arguments.contains("--fullscreen") { window.toggleFullScreen(nil) }
+        if CommandLine.arguments.contains("--all-displays") { toggleAllDisplays() }
+        else if CommandLine.arguments.contains("--fullscreen") { window.toggleFullScreen(nil) }
         if CommandLine.arguments.contains("--smoke-test") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                 if let error = self.metalView.graphicsError {
@@ -155,6 +174,7 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         ])
         settings = SettingsViewController(preferences: NightPreferences.load()) { [weak self] preferences in
             self?.metalView.preferences = preferences
+            self?.displayViews.forEach { $0.preferences = preferences }
             self?.updateSceneLabels(preferences)
         }
         settings.onRequestLocation = { [weak self] in self?.requestConnection("/location") }
@@ -268,6 +288,8 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         main.addItem(viewItem)
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(toggleFullScreen), keyEquivalent: "f")
+        let allDisplays = viewMenu.addItem(withTitle: "Full Screen on All Displays", action: #selector(toggleAllDisplays), keyEquivalent: "f")
+        allDisplays.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Jump to Warp", action: #selector(jumpToWarp), keyEquivalent: "g")
         viewMenu.addItem(withTitle: "Advance City Time", action: #selector(advanceCityTime), keyEquivalent: "t")
@@ -281,17 +303,109 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         NSApplication.shared.mainMenu = main
         NSApplication.shared.windowsMenu = windowMenu
     }
-    @objc private func toggleFullScreen() { window.toggleFullScreen(nil) }
+    @objc private func toggleFullScreen() {
+        if allDisplaysEpoch != nil { endAllDisplays(); return }
+        window.toggleFullScreen(nil)
+    }
+
+    @objc private func toggleAllDisplays() {
+        if allDisplaysEpoch != nil { endAllDisplays(); return }
+        if isFullScreenPreview || isTransitioningFullScreen {
+            // Native full-screen is its own Space. Finish that transition before
+            // creating a regular presentation surface on every desktop display.
+            pendingAllDisplays = true
+            window.toggleFullScreen(nil)
+            return
+        }
+        allDisplaysEpoch = CACurrentMediaTime()
+        previousPresentationOptions = NSApplication.shared.presentationOptions
+        NSApplication.shared.presentationOptions = [.autoHideDock, .autoHideMenuBar]
+        metalView.stopAnimating()
+        window.orderOut(nil)
+        rebuildDisplayWindows()
+        NSCursor.setHiddenUntilMouseMoves(true)
+    }
+
+    private var pendingAllDisplays = false
+
+    private func rebuildDisplayWindows() {
+        guard let epoch = allDisplaysEpoch else { return }
+        let preferences = metalView.preferences
+        let oldWindows = displayWindows
+        let oldViews = displayViews
+        displayWindows = []
+        displayViews = []
+        for screen in NightDisplayTopology.independentScreens {
+            let displayID = NightDisplayTopology.displayID(for: screen)
+            if let index = oldWindows.firstIndex(where: { $0.displayID == displayID }), index < oldViews.count {
+                let existing = oldWindows[index]
+                existing.setFrame(screen.frame, display: true)
+                displayWindows.append(existing)
+                displayViews.append(oldViews[index])
+                continue
+            }
+            let surface = NightDisplayWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false, screen: screen)
+            surface.displayID = displayID
+            surface.title = "Starry Night — \(screen.localizedName)"
+            surface.isReleasedWhenClosed = false
+            surface.backgroundColor = .black
+            surface.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+            surface.hidesOnDeactivate = true
+            surface.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            surface.onEscape = { [weak self] in self?.endAllDisplays() }
+            let view = NightMetalView(frame: NSRect(origin: .zero, size: screen.frame.size), screen: screen)
+            view.preferences = preferences
+            view.fullScreenPreview = true
+            surface.contentView = view
+            surface.setFrame(screen.frame, display: false)
+            view.synchronizePresentation(at: epoch)
+            displayWindows.append(surface)
+            displayViews.append(view)
+            surface.orderFrontRegardless()
+            view.startAnimating()
+        }
+        for (index, old) in oldWindows.enumerated() where !displayWindows.contains(where: { $0 === old }) {
+            oldViews[index].stopAnimating()
+            old.orderOut(nil)
+            old.close()
+        }
+        // Escape and the standard View menu work on any display.
+        displayWindows.first?.makeKey()
+        if displayWindows.isEmpty { endAllDisplays() }
+    }
+
+    private func endAllDisplays(restoreFocus: Bool = true) {
+        guard allDisplaysEpoch != nil else { return }
+        allDisplaysEpoch = nil
+        displayViews.forEach { $0.stopAnimating() }
+        displayWindows.forEach { $0.orderOut(nil); $0.close() }
+        displayViews = []
+        displayWindows = []
+        NSApplication.shared.presentationOptions = previousPresentationOptions
+        if restoreFocus { window.makeKeyAndOrderFront(nil) }
+        else { window.orderBack(nil) }
+        updatePreviewAnimation()
+    }
     @objc private func previewSceneAction() {
         if metalView.preferences.scene == NightScene.modernCity.rawValue { advanceCityTime() }
         else if metalView.preferences.scene == NightScene.starship.rawValue { jumpToWarp() }
     }
-    @objc private func jumpToWarp() { metalView.jumpToWarp() }
-    @objc private func advanceCityTime() { metalView.advanceCityTime() }
+    @objc private func jumpToWarp() {
+        metalView.jumpToWarp()
+        displayViews.forEach { $0.jumpToWarp() }
+    }
+    @objc private func advanceCityTime() {
+        metalView.advanceCityTime()
+        displayViews.forEach { $0.advanceCityTime() }
+    }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(jumpToWarp) { return metalView?.preferences.scene == NightScene.starship.rawValue }
         if menuItem.action == #selector(advanceCityTime) { return metalView?.preferences.scene == NightScene.modernCity.rawValue }
+        if menuItem.action == #selector(toggleAllDisplays) {
+            menuItem.state = allDisplaysEpoch == nil ? .off : .on
+            return !isTransitioningFullScreen
+        }
         return true
     }
     @objc private func showAbout() {
@@ -372,7 +486,7 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
     // ScreenSaverView retains its own host-controlled start/stop behavior.
     private func updatePreviewAnimation() {
         guard let window, let metalView else { return }
-        let canBeSeen = window.isVisible && !window.isMiniaturized && !NSApplication.shared.isHidden
+        let canBeSeen = allDisplaysEpoch == nil && window.isVisible && !window.isMiniaturized && !NSApplication.shared.isHidden
         if canBeSeen && (isTransitioningFullScreen || window.occlusionState.contains(.visible)) {
             metalView.startAnimating()
         } else {
@@ -385,10 +499,19 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         updatePreviewAnimation()
         DispatchQueue.main.async { [weak self] in self?.updatePreviewAnimation() }
     }
-    func applicationDidHide(_ notification: Notification) { metalView?.stopAnimating() }
+    func applicationDidHide(_ notification: Notification) {
+        metalView?.stopAnimating()
+        displayViews.forEach { $0.stopAnimating() }
+    }
+    func applicationDidResignActive(_ notification: Notification) {
+        // A presentation above the menu bar must never cover the app selected
+        // with Command-Tab. Restore the editor behind that app without focus.
+        if allDisplaysEpoch != nil { endAllDisplays(restoreFocus: false) }
+    }
     func applicationDidUnhide(_ notification: Notification) {
         updatePreviewAnimation()
         DispatchQueue.main.async { [weak self] in self?.updatePreviewAnimation() }
+        displayViews.forEach { $0.startAnimating() }
     }
     func windowDidEnterFullScreen(_ notification: Notification) {
         isTransitioningFullScreen = false
@@ -399,6 +522,7 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         isTransitioningFullScreen = false
         applyFullscreenChrome(false)
         updatePreviewAnimation()
+        if pendingAllDisplays { pendingAllDisplays = false; toggleAllDisplays() }
     }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
         isTransitioningFullScreen = false
@@ -406,6 +530,7 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         updatePreviewAnimation()
     }
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        pendingAllDisplays = false
         isTransitioningFullScreen = false
         applyFullscreenChrome(true)
         updatePreviewAnimation()
@@ -437,6 +562,7 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
             if let preferences = NightPreferences.fromBridgeURL(url) {
                 preferences.save()
                 metalView?.preferences = preferences
+                displayViews.forEach { $0.preferences = preferences }
                 settings?.applyPreferences(preferences)
                 if sceneTitle != nil { updateSceneLabels(preferences) }
                 if applyOnly || (!didFinishLaunching && CommandLine.arguments.contains("--apply-preferences")) {
@@ -450,5 +576,10 @@ final class StarryNightAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !refreshOnly && !applyOnly }
-    func applicationWillTerminate(_ notification: Notification) { metalView?.stopAnimating(); infoService?.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        metalView?.stopAnimating()
+        displayViews.forEach { $0.stopAnimating() }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        infoService?.stop()
+    }
 }

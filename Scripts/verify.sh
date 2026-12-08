@@ -20,6 +20,11 @@ xcrun swiftc -swift-version 5 -O -parse-as-library \
     -framework AppKit -framework ScreenSaver -framework Metal -framework MetalKit -framework QuartzCore \
     -framework CoreLocation -framework EventKit -o "$BUILD_DIR/verify-frame-pacing"
 "$BUILD_DIR/verify-frame-pacing"
+echo "Checking mixed-resolution displays and cross-process presentation sessions…"
+xcrun swiftc -swift-version 5 -O -parse-as-library \
+    "$PROJECT_DIR/Sources/Shared/NightDisplayTopology.swift" "$PROJECT_DIR/Sources/Tools/VerifyMultiDisplay.swift" \
+    -framework AppKit -framework QuartzCore -o "$BUILD_DIR/verify-multi-display"
+"$BUILD_DIR/verify-multi-display"
 if [[ ! -f "$BUILD_DIR/Starry Night.app/Contents/Resources/default.metallib" ]]; then
     echo "Run Scripts/build.sh before verifying the renderer." >&2
     exit 1

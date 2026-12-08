@@ -2,7 +2,7 @@
 
 A native Mac screensaver with nine animated scenes: Alpine Lake, Desert Dunes, Moonlit Coast, Legacy Starry Night, Starlight City, Starship · TNG, The Prancing Pony, Narnia · Lantern Waste, and Back to the Future · Hill Valley. The companion app provides a large live preview and settings.
 
-**[Download Starry Night 1.12.0 for Mac](https://github.com/golanbenoni/StarryNight/releases/download/v1.12.0/StarryNight-1.12.0.zip)** · **[Website and scene gallery](https://www.benonionline.com/apps/starry-night/)** · [All releases](https://github.com/golanbenoni/StarryNight/releases)
+**[Download Starry Night 1.13.0 for Mac](https://github.com/golanbenoni/StarryNight/releases/download/v1.13.0/StarryNight-1.13.0.zip)** · **[Website and scene gallery](https://www.benonionline.com/apps/starry-night/)** · [All releases](https://github.com/golanbenoni/StarryNight/releases)
 
 ![The Prancing Pony scene, rendered by Starry Night](docs/images/prancing-pony.jpg)
 
@@ -28,6 +28,14 @@ The app goes in `~/Applications`; the screensaver goes in `~/Library/Screen Save
 Choose a scene and adjust animation speed, star density, brightness, and frame rate. In The Prancing Pony and Hill Valley, the Stars control becomes Rain and changes rainfall density; Motion also controls the cinematic camera and animation pace. In Narnia it becomes Snowfall, while Motion changes the snow and camera pace. Aurora is available in Alpine Lake, and shooting stars are available in the landscapes and Starlight City. Settings are shared between the preview app and screensaver. Scroll the controls to reach every option. Lower the frame rate for less GPU work while keeping the display’s full resolution.
 
 macOS displays one **Starry Night** tile for the collection. Select it and click **Options…** to choose any of the nine scenes, each shown with its own preview image. On macOS 27, open **System Settings → Wallpaper → Screen Saver… → Custom → Other → Show All** and scroll down if needed. The scene selected in Options or the companion app starts the next screen saver session. The bundled `thumbnail.png` and Retina `thumbnail@2x.png` provide the collection’s native grid image.
+
+### Multiple displays
+
+Use **View → Full Screen on All Displays (⌘⇧F)** in the companion app to preview the scene on every connected display. **Esc** returns all displays to the normal desktop. Each screen gets a complete composition at its own backing pixel size, including Retina, portrait, and ultrawide layouts. This mode repeats the scene with consistent timing rather than stretching one camera across differently sized screens. The ordinary **⌘F** preview still uses one display.
+
+Version 1.13 shares the animation and Display Care session across the separate saver instances macOS creates for multiple displays. Connecting another display joins the current sequence; stopping every instance starts a fresh sequence next time. The companion's all-display preview also responds to display changes. Mirrored desktop surfaces receive one presentation window. Windows moving between displays update their backing size and Metal device, and views on the same GPU reuse textures and rendering pipelines.
+
+The implementation follows Apple's guidance on [the GPU driving a view's display](https://developer.apple.com/documentation/metal/getting-the-gpu-that-drives-a-views-display), [screen-change notifications](https://developer.apple.com/documentation/appkit/nswindow/didchangescreennotification), and [backing-coordinate conversion](https://developer.apple.com/documentation/appkit/nswindow/backingscalefactor).
 
 If an older installation left a blue placeholder thumbnail, macOS 27 can keep that cached image after an update. Close System Settings, then run `xcrun swift Scripts/repair-thumbnail.swift` from the source project and reopen the picker. This tool backs up and replaces only Starry Night’s own thumbnail entry. It leaves the other screen savers and system services alone.
 
@@ -154,6 +162,8 @@ Version 1.11 adds a stormy night in 1955 Hill Valley, with the courthouse clock,
 
 Version 1.12 rebuilds the DeLorean and courthouse against closer production references. The car has a lower, softer-edged wedge body, separate front and rear wheel sizes, inset side glass with the smaller opening window, a gray headlight surround, black trim, and more detailed rear vents and reactor equipment. The courthouse uses four fluted columns with Corinthian capitals and broad bases, layered cornices, brick walls, recessed wing windows, and the clock within its triangular pediment. Separate steel, glass, painted fascia, stone, brick, and road materials respond differently to the scene lighting.
 
+Version 1.13 adds rain at several depths that disappears behind solid scenery, warm headlight beams that illuminate both the rain and road, and expanding puddle ripples. A sagging pickup cable now reaches the DeLorean's conductor hook, with a brief traveling electrical discharge during the clock-tower departure. These effects use the same moving camera and native-resolution geometry as the buildings and car.
+
 ![Back to the Future: Hill Valley, captured from the animated Metal scene](docs/images/back-to-the-future.jpg)
 
 ![Close view of the rebuilt DeLorean with framed glass, interior, wheel arches, turbine wheels, and rear equipment](docs/images/delorean-detail.jpg)
@@ -189,7 +199,7 @@ To create a ZIP containing the universal app, screensaver, and this guide:
 ./Scripts/package.sh
 ```
 
-The archive is written to `dist/StarryNight-1.12.0.zip`.
+The archive is written to `dist/StarryNight-1.13.0.zip`.
 
 ## Verify rendering
 
@@ -204,6 +214,8 @@ Additional phase checks cover the city’s dawn/day/dusk/night views, isolated h
 Model inspection also produces parallel top, bottom, side, and front views at the same world scale, normal and lights-out renders, component masks, and a front-quarter view under `build/verification/model`. These check silhouette bounds, consistent proportions between views, the actual bundled registry texture, its generated smaller versions, and nonempty rendering; lettering placement and appearance are reviewed visually. Separate inn checks cover the sign’s swing, rainfall, and rain visibility limited by scene depth. Matched images and an animated preview support visual review of the materials, lighting, and weather. The inspection entry points remain in the test library and are excluded from the app and screensaver.
 
 Hill Valley model inspection writes the DeLorean's front, rear, side, and overhead projections at a shared six-metre world scale, a front-quarter view, the courthouse frontage, and categorical material masks to `build/verification/bttf-model`. It calls the production geometry and material shader directly. Raster measurements check stock-body proportions against the DMC handbook, the wheelbase and differing tire sizes, visible arch clearance, four separate courthouse column shafts, and the clock's position above the entry. These checks detect geometry regressions; the captures still require visual review and do not establish an exact survey or a displayed frame rate.
+
+Multi-display checks cover mixed backing scales, portrait and ultrawide sizes, session restart and crash recovery, and concurrent joins from eight separate processes. For an explicit simultaneous presentation measurement on connected hardware, compile `Sources/Tools/MeasureSaverPerformance.m` and add `--all-displays` to its usual saver-path and report-path arguments. The report distinguishes actual drawable presentation timestamps from GPU execution times; an occluded or locked session cannot establish displayed frame rate.
 
 Bree camera checks sample the actual Metal path at 1,441 quarter-second positions across the full six-minute loop. They check building and ground clearance, steady camera speed and turns, a level horizon, the loop seam, changing viewpoints and the movement of fixed window/sign locations across the image. Keyframes every 15 scene seconds support visual review. Town checks cover the added houses' closed geometry and foundations, and sample the actual scene across the camera's lower horizon every five seconds to detect empty continuations. A frozen version 1.7 scene serves as a negative control for the previously open views. The independent `Sources/Tools/AuditBreeLayout.py` check also verifies street clearance, building intersections, roof visibility bounds and the camera envelope using the declared layout; its report is written to `build/verification/bree-layout-audit.json`. With `--movies`, the inn tool exports a 30-second preview at normal speed and a separately named 60-second overview of the complete path at 6× speed. The overview also accelerates weather; the app uses the selected Motion speed.
 

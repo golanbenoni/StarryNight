@@ -5,6 +5,7 @@ import ScreenSaver
 public final class StarryNightView: ScreenSaverView {
     private var canvas: NightMetalView?
     private var settingsSheet: NSWindow?
+    private let presentationSession = NightSaverPresentationSession()
 
     public override init?(frame: NSRect, isPreview: Bool) {
         super.init(frame: frame, isPreview: isPreview)
@@ -33,16 +34,23 @@ public final class StarryNightView: ScreenSaverView {
     public override func startAnimation() {
         super.startAnimation()
         canvas?.preferences = .load()
+        // macOS creates one independent view (and sometimes process) per display.
+        // Thumbnails must not start or prolong the actual saver session.
+        if bounds.width >= 640 && bounds.height >= 400 {
+            canvas?.synchronizePresentation(at: presentationSession.start())
+        }
         canvas?.startAnimating()
     }
 
     public override func stopAnimation() {
         super.stopAnimation()
         canvas?.stopAnimating()
+        presentationSession.stop()
     }
 
     public override func animateOneFrame() {
         canvas?.preferences = .load()
+        presentationSession.heartbeat()
     }
 
     public override var hasConfigureSheet: Bool { true }

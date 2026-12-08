@@ -15,6 +15,55 @@ static float btfCarX(float s) {
     return -3.5 + 12.0 * pow(smoothstep(42.0, 55.0, s), 2.7);
 }
 
+// Both the wet road and the rain use the same pair of warm, forward-facing
+// headlamp beams. This avoids a camera-fixed blue pool beneath the vehicle.
+static float btfHeadlightBeam(float3 p,float carX) {
+    float ahead=p.x-carX-2.12;
+    if(ahead<=0.0||ahead>42.0)return 0.0;
+    float width=.13+ahead*.080,height=.11+ahead*.055;
+    float vertical=(p.y-.455+ahead*.025)/height;
+    if(abs(vertical)>3.0)return 0.0;
+    float light=0.0;
+    for(uint side=0;side<2;++side) {
+        float z=-.5+(side==0?-.56:.56);
+        float across=(p.z-z)/width;
+        if(abs(across)<3.0)light+=exp(-across*across-vertical*vertical);
+    }
+    return light*18.0/(1.0+ahead*ahead*.035)*smoothstep(0.0,.45,ahead);
+}
+
+// Sparse expanding impact rings fit inside their cells. Their amplitude fades
+// to zero before the next impact, so the water never jumps at a cycle seam.
+static float2 btfPuddleRipples(float2 p,float t,float density) {
+    if(density<=0.0)return float2(0);
+    float2 cell=floor(p*1.55),random=hash22(cell+47.3);
+    float2 center=(cell+.25+random*.5)/1.55;
+    float2 delta=p-center;
+    float r=length(delta),age=fract(t*(1.25+random.y*.65)+random.x*13.0);
+    float radius=age*.128,edge=r-radius;
+    float envelope=exp(-edge*edge*1600.0)*(1.0-age)*smoothstep(0.0,.09,age);
+    float wave=cos(edge*170.0)*envelope*.0065;
+    float chance=step(hash21(cell+83.7),saturate(density)*.96);
+    return delta/max(.008,r)*wave*chance;
+}
+
+static float btfRoadWireHeight(float x) { return 2.57+.32*(x/13.0)*(x/13.0); }
+static float3 btfCableSparkPosition(float s) {
+    float progress=saturate((s-54.78)/.22);
+    float3 clock=float3(0,10.8,19.4),pole=float3(13.2,6.1,3.0);
+    float3 corner=float3(13.2,btfRoadWireHeight(13.2),-.42);
+    if(progress<.63)return mix(clock,pole,progress/.63);
+    if(progress<.82)return mix(pole,corner,(progress-.63)/.19);
+    float x=mix(13.2,btfCarX(55.0)-2.055,(progress-.82)/.18);
+    return float3(x,btfRoadWireHeight(x),-.42);
+}
+static float btfCableEnergy(float3 point,float s) {
+    if(s<54.76||s>55.18)return 0.0;
+    float3 delta=point-btfCableSparkPosition(s);
+    float gain=smoothstep(54.76,54.80,s)*(1.0-smoothstep(55.03,55.18,s));
+    return exp(-dot(delta,delta)*9.0)*gain;
+}
+
 static void btfCamera(float t, thread float3 &ro, thread float3 &right,
                       thread float3 &up, thread float3 &forward) {
     ro = float3(7.8 + 1.4 * sin(t * .011), 2.15 + .13 * sin(t * .017), -11.5 + .55 * sin(t * .013));
@@ -93,9 +142,19 @@ static void btfStreet(float3 ro, float3 rd, thread NarniaHit &h) {
         narniaOrb(ro, rd, p, float3(.26, .34, .26), 32, h);
         narniaCylinder(ro, rd, p + float3(0, .28, 0), p + float3(0, .41, 0), .13, .015, 7, h);
     }
-    // The overhead lightning cable runs from the clock to the road.
-    narniaCylinder(ro, rd, float3(0, 10.8, 19.4), float3(13.2, 6.1, 3.0), .022, .022, 7, h);
+    // A lead descends from the clock to the drooped cross-street pickup wire.
+    // Its low point meets the existing 1955 hook at the departure position.
+    narniaCylinder(ro, rd, float3(0, 10.8, 19.4), float3(13.2, 6.1, 3.0), .022, .022, 8, h);
     narniaCylinder(ro, rd, float3(13.2, 0, 3.0), float3(13.2, 6.8, 3.0), .12, .08, 7, h);
+    narniaCylinder(ro,rd,float3(13.2,6.1,3.0),float3(13.2,btfRoadWireHeight(13.2),-.42),.018,.018,8,h);
+    if(narniaBounds(ro,rd,float3(-13.4,2.45,-.61),float3(13.4,3.05,-.23),h.distance)) {
+        for(uint span=0;span<10;++span) {
+            float x0=mix(-13.2,13.2,float(span)/10.0),x1=mix(-13.2,13.2,float(span+1)/10.0);
+            narniaCylinder(ro,rd,float3(x0,btfRoadWireHeight(x0),-.42),
+                float3(x1,btfRoadWireHeight(x1),-.42),.015,.015,8,h);
+        }
+    }
+    narniaCylinder(ro,rd,float3(-13.2,0,-.42),float3(-13.2,3.30,-.42),.075,.055,7,h);
 }
 
 #include "BTTFDeLorean.metalinc"
@@ -146,6 +205,54 @@ static float btfBolt(float2 q, float width) {
     return exp(-d * d / (width * width)) + .13 * exp(-d * 13.0);
 }
 
+// Rain occupies fixed world-space depth slices. Foreground architecture and
+// the moving car occlude distant drops; near drops are longer and wider in
+// projection, and only drops near a practical light acquire its warm color.
+// Keep this separate from the intersection/material functions to preserve the
+// register-pressure fix used by the full-resolution renderer.
+__attribute__((noinline)) static float3 btfRainVolume(float3 ro,float3 rd,float sceneDistance,
+    float t,float s,float density,float pixel,float focal) {
+    if(rd.z<.035||density<=0.0)return float3(0);
+    const float depths[6]={-7.8,-3.0,3.5,12.0,24.0,43.0};
+    float3 color=0.0;
+    for(uint layer=0;layer<6;++layer) {
+        float d=(depths[layer]-ro.z)/rd.z;
+        if(d<.05||d>sceneDistance)continue;
+        float3 point=ro+rd*d;
+        float scale=3.2+float(layer)*.31;
+        float wind=.052+.012*sin(t*.13+float(layer)*.8);
+        float2 q=float2((point.x+point.y*wind)*scale,
+            (point.y+t*(8.5+float(layer)*.68))*.85);
+        float2 cell=floor(q),local=fract(q),random=hash22(cell+float(layer)*57.1+13.4);
+        float chance=hash21(cell+float(layer)*31.7+91.2);
+        if(chance>saturate(density)*.56)continue;
+        float2 center=.17+random*.66;
+        float halfLength=.062+.075*random.y;
+        float along=(local.y-center.y)/halfLength;
+        if(abs(along)>1.0)continue;
+        float taper=max(0.0,1.0-along*along);
+        float worldPixel=d*pixel/max(.25,focal*abs(rd.z));
+        float aa=max(.001,worldPixel*scale*.62);
+        float width=(.010+.004*random.x)*(.45+.55*taper);
+        float cross=local.x-center.x;
+        float stroke=exp(-cross*cross/(width*width+aa*aa))*width/sqrt(width*width+aa*aa)*taper;
+        if(stroke<.001)continue;
+        float3 illumination=float3(.10,.16,.24)*.24;
+        for(uint lamp=0;lamp<6;++lamp) {
+            float3 delta=btfLampPosition(lamp)-point;
+            float d2=max(.02,dot(delta,delta));
+            float backlight=saturate(dot(delta*rsqrt(d2),rd));
+            float scattering=.25+.75*backlight*backlight*backlight*backlight;
+            illumination+=float3(1.0,.54,.21)*(14.0/(1.0+d2))*scattering;
+        }
+        if(btfCarVisible(s))illumination+=float3(.18,.15,.105)*btfHeadlightBeam(point,btfCarX(s));
+        illumination+=float3(.32,.44,.65)*btfFlash(s);
+        float visibility=smoothstep(0.0,.35,sceneDistance-d);
+        color+=min(illumination,float3(1.7))*stroke*visibility*.48;
+    }
+    return color;
+}
+
 static float3 backToTheFutureScene(float2 p, float aspect, float t, constant NightUniforms &u,
                                   texture2d<float> materials, sampler matSampler) {
     float s = btfPhase(t), flash = btfFlash(s);
@@ -178,7 +285,8 @@ static float3 backToTheFutureScene(float2 p, float aspect, float t, constant Nig
         float3 point = h.point;
         float noiseValue = noise(point.xz * 3.0);
         float puddle = smoothstep(.48, .75, fbm(point.xz * .40));
-        float2 ripple = float2(sin(point.z * 31.0 + t * 1.7), cos(point.x * 27.0 - t * 2.3)) * .004;
+        float2 ripple=btfPuddleRipples(point.xz,t,u.starDensity)*(.24+puddle*.76);
+        ripple+=float2(sin(point.z*8.0+t*.7),cos(point.x*7.0-t*.9))*.0008;
         float3 normal = normalize(float3(ripple.x,1,ripple.y));
         float3 reflected = reflect(rd, normal);
         float fresnel = .12 + .70 * pow(1.0 - max(.0, -rd.y), 4.0);
@@ -198,14 +306,13 @@ static float3 backToTheFutureScene(float2 p, float aspect, float t, constant Nig
         // A soft, perspective-correct reflection of the real moving vehicle.
         if (btfCarVisible(s)) {
             NarniaHit mirrorHit = {500.0, float3(0), float3(0), 0};
-            btfCar(float3(ro.x,-ro.y,ro.z), float3(rd.x,-rd.y,rd.z), carX, mirrorHit);
-            if (mirrorHit.material != 0)
-                col = mix(col, btfSurface(mirrorHit, float3(rd.x,-rd.y,rd.z),t,s,flash,materials,matSampler,1.0/max(1.0,u.resolution.y)), fresnel * .48);
-            // Headlight pools ahead of the low hood.
-            float dx = point.x - carX - 2.0;
-            float cone = smoothstep(0.0, 1.2, dx) * exp(-dx * .16) *
-                         exp(-pow((point.z + .5) / (1.0 + max(0.0,dx) * .10), 2.0) * 2.0);
-            col += float3(.25,.36,.50) * cone * .35;
+            btfCar(point+normal*.006,reflected,carX,mirrorHit);
+            if (mirrorHit.material != 0) {
+                mirrorHit.distance+=h.distance;
+                col=mix(col,btfSurface(mirrorHit,reflected,t,s,flash,materials,matSampler,
+                    1.0/max(1.0,u.resolution.y)),fresnel*mix(.18,.62,puddle));
+            }
+            col+=float3(1.0,.84,.61)*btfHeadlightBeam(point,carX)*.028;
         }
         // Two tire-width flame tracks persist after departure, then die down.
         if (s > 54.5 && s < 72.0) {
@@ -231,6 +338,18 @@ static float3 backToTheFutureScene(float2 p, float aspect, float t, constant Nig
         if (along > 0 && along < h.distance + .4) {
             float angular = length(cross(normalize(delta),rd));
             col += float3(.32,.15,.042) * exp(-angular * angular * 4300.0);
+        }
+    }
+    // A single bright contact follows the physical cable into the 1955 hook.
+    // It is occluded by the town and never becomes a screen-filling portal.
+    if(s>54.76&&s<55.18) {
+        float3 delta=btfCableSparkPosition(s)-ro;
+        float along=dot(delta,rd);
+        if(along>0.0&&along<h.distance+.10) {
+            float distance=length(delta-rd*along);
+            float gain=smoothstep(54.76,54.80,s)*(1.0-smoothstep(55.03,55.18,s));
+            float core=exp(-distance*distance*1350.0),halo=exp(-distance*distance*15.0);
+            col+=float3(.65,.80,1.0)*(core*2.0+halo*.12)*gain;
         }
     }
     // The lightning channel is positioned above the tower in world space.
@@ -287,20 +406,7 @@ static float3 backToTheFutureScene(float2 p, float aspect, float t, constant Nig
             col=mix(col,float3(.10,.115,.125),smoke*span*life*.14);
         }
     }
-    // Independent near, middle and distant rain streaks with wind drift and
-    // exposure-dependent lengths. They remain short at the 60 fps setting.
-    for (uint layer = 0; layer < 3; ++layer) {
-        float scale = 145.0 + float(layer)*91.0;
-        float2 q = float2((p.x + p.y*.13) * scale, p.y * scale * .19);
-        q.y += t * (11.0 + float(layer)*7.0);
-        float2 cell = floor(q), local = fract(q);
-        float random = hash21(cell + float(layer)*27.3);
-        float density = mix(.06,.20,saturate(u.starDensity));
-        float center = .15+.7*hash21(cell+29.7);
-        float drop = step(random,density) * exp(-pow((local.x-center)/.060,2.0)) *
-                     smoothstep(.0,.13,local.y) * (1.0-smoothstep(.28,.73,local.y));
-        col += float3(.18,.27,.38) * drop * (.10 + float(layer)*.025);
-    }
+    col+=btfRainVolume(ro,rd,h.distance,t,s,u.starDensity,1.0/max(1.0,u.resolution.y),focal);
     return max(col,0.0);
 }
 #endif
