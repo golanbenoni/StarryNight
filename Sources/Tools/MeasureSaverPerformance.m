@@ -34,8 +34,14 @@ static void pumpUntil(CFTimeInterval deadline) {
     while (CACurrentMediaTime() < deadline) {
         @autoreleasepool {
             NSTimeInterval remaining = deadline - CACurrentMediaTime();
-            [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:MIN(0.02, MAX(0, remaining))]];
+            // Match NSApplication's normal event loop: run-loop timers alone
+            // do not dispatch window-server events or update AppKit windows.
+            NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                              untilDate:[NSDate dateWithTimeIntervalSinceNow:MIN(0.02, MAX(0, remaining))]
+                                                 inMode:NSDefaultRunLoopMode
+                                                dequeue:YES];
+            if (event) [NSApp sendEvent:event];
+            [NSApp updateWindows];
         }
     }
 }
